@@ -1,0 +1,20 @@
+# Local environment files; committed examples/templates remain visible.
+.env
+.env.*
+!.env.example
+!.env.template
+!.env.sample
+
+# Local Ansible inventory and vault material.
+/ansible/inventory.local.ini
+/ansible/.vault-pass
+*.vault
+
+# Private keys and service-account credentials.
+*.pem
+*.key
+id_rsa
+id_ecdsa
+id_ed25519
+firebase-admin-sdk.json
+service-account*.json

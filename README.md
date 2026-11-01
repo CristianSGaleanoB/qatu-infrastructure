@@ -23,10 +23,11 @@ For blue/green Compose definitions, set `QATU_BACKEND_IMAGE` and `QATU_FRONTEND_
 
 ## Migration safeguards
 
-The original source files were retained, except for environment-specific operational references:
+The original source files were retained except for the following environment-specific operational references:
 
 - The production Ansible inventory is now a non-operational template; the previous host and jump-host were removed.
 - Blue/green compose files require explicit image variables and default to a non-routable example registry, preventing accidental pulls from the legacy registry.
+- Nginx uses `qatu.localhost`, `dev.qatu.localhost`, and `sonar.qatu.localhost` instead of legacy public deployment domains. Configure approved production server names through a reviewed deployment change.
 - The inherited GitLab deployment pipeline was intentionally excluded because it can publish images and run Ansible against a legacy environment.
 
 ## Current limitations
