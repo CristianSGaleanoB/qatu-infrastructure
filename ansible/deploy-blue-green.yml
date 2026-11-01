@@ -1,0 +1,127 @@
+- name: Deploy Qatu with Blue-Green Strategy
+  hosts: production
+  become: true
+  vars:
+    app_dir: /opt/qatu
+    infra_dir: "{{ app_dir }}/infrastructure"
+    nginx_conf_dir: "{{ infra_dir }}/nginx"
+    shared_compose: "{{ infra_dir }}/docker-compose-shared.yml"
+    
+  tasks:
+    # --- 1. Detect Active Environment (Must be first) ---
+    - name: Check current active environment
+      shell: |
+        if [ -f {{ nginx_conf_dir }}/conf.d/app.conf ]; then
+          grep -q "backend-blue" {{ nginx_conf_dir }}/conf.d/app.conf && echo "blue" || echo "green"
+        else
+          echo "none"
+        fi
+      register: active_env_check
+      changed_when: false
+      failed_when: false
+
+    - name: Set target environment
+      set_fact:
+        # If none (first run) or green, deploy to blue. If blue, deploy to green.
+        target_env: "{{ 'green' if active_env_check.stdout == 'blue' else 'blue' }}"
+        current_env: "{{ active_env_check.stdout }}"
+
+    - name: Debug Environment Info
+      debug:
+        msg: "Current: {{ current_env }} | Target for Deploy: {{ target_env }}"
+
+    # --- 2. Setup & Infrastructure ---
+    - name: Create application directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - "{{ app_dir }}"
+        - "{{ infra_dir }}"
+        - "{{ nginx_conf_dir }}"
+        - "{{ nginx_conf_dir }}/conf.d"
+        - "{{ infra_dir }}/mosquitto/config"
+        - "{{ infra_dir }}/mosquitto/data"
+        - "{{ infra_dir }}/mosquitto/log"
+
+    - name: Copy Infrastructure Files
+      copy:
+        src: "../infrastructure/"
+        dest: "{{ infra_dir }}/"
+        mode: '0644'
+        # Recursive copy of the whole folder
+
+    - name: Ensure Shared Infrastructure is Up (Nginx, MQTT, Sonar)
+      command: docker compose -f docker-compose-shared.yml up -d
+      args:
+        chdir: "{{ infra_dir }}"
+      register: shared_up
+      changed_when: "'Created' in shared_up.stderr or 'Recreated' in shared_up.stderr"
+
+    # --- 2. Setup & Infrastructure ---
+
+    # --- 3. Deploy to Target Environment ---
+    - name: Log into GitLab Registry
+      command: docker login -u "{{ lookup('env', 'DEPLOY_USER') | default(lookup('env', 'CI_REGISTRY_USER')) }}" -p "{{ lookup('env', 'DEPLOY_PASSWORD') | default(lookup('env', 'CI_REGISTRY_PASSWORD')) }}" registry.gitlab.com
+      no_log: true
+      when: lookup('env', 'DEPLOY_USER') | length > 0 or lookup('env', 'CI_REGISTRY_USER') | length > 0
+
+    - name: Pull latest images for target
+      command: docker compose -f docker-compose-{{ target_env }}.yml pull
+      args:
+        chdir: "{{ infra_dir }}"
+      environment:
+        DB_HOST: "{{ lookup('env', 'DB_HOST') }}"
+        DB_PORT: "{{ lookup('env', 'DB_PORT') }}"
+        DB_USER: "{{ lookup('env', 'DB_USER') }}"
+        DB_PASSWORD: "{{ lookup('env', 'DB_PASSWORD') }}"
+        DB_NAME: "{{ lookup('env', 'DB_NAME') }}"
+        DB_SCHEMA: "{{ lookup('env', 'DB_SCHEMA') }}"
+        NODE_ENV: "{{ lookup('env', 'NODE_ENV') }}"
+        JWT_SECRET: "{{ lookup('env', 'JWT_SECRET') }}"
+
+    - name: Start Target Environment
+      command: docker compose -f docker-compose-{{ target_env }}.yml up -d --force-recreate
+      args:
+        chdir: "{{ infra_dir }}"
+      environment:
+        # Inject secrets from GitLab CI variables
+        DB_HOST: "{{ lookup('env', 'DB_HOST') }}"
+        DB_PORT: "{{ lookup('env', 'DB_PORT') }}"
+        DB_USER: "{{ lookup('env', 'DB_USER') }}"
+        DB_PASSWORD: "{{ lookup('env', 'DB_PASSWORD') }}"
+        DB_NAME: "{{ lookup('env', 'DB_NAME') }}"
+        DB_SCHEMA: "{{ lookup('env', 'DB_SCHEMA') }}"
+        NODE_ENV: "{{ lookup('env', 'NODE_ENV') }}"
+        JWT_SECRET: "{{ lookup('env', 'JWT_SECRET') }}"
+
+    # --- 4. Health Check (Optional but Recommended) ---
+
+    # --- 5. Switch Traffic ---
+    - name: Update Nginx Upstream Configuration
+      copy:
+        dest: "{{ nginx_conf_dir }}/conf.d/app.conf"
+        content: |
+          upstream frontend {
+              server frontend-{{ target_env }}:80;
+          }
+          upstream backend {
+              server backend-{{ target_env }}:3000;
+          }
+
+    - name: Reload or Restart Nginx
+      shell: |
+        docker exec nginx-proxy nginx -s reload || docker compose -f docker-compose-shared.yml up -d nginx-proxy
+      args:
+        chdir: "{{ infra_dir }}"
+
+    # --- 6. Cleanup Old Environment ---
+    - name: Stop Old Environment
+      command: docker compose -f docker-compose-{{ current_env }}.yml down
+      args:
+        chdir: "{{ infra_dir }}"
+
+    - name: Deployment Summary
+      debug:
+        msg: "Deployment Successful! Application is now running on {{ target_env | upper }} environment."
