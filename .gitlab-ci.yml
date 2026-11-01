@@ -1,0 +1,53 @@
+stages:
+  - check
+  - build
+  - test
+  - deploy
+
+check:ansible:
+  stage: check
+  image: python:3.12-slim
+  before_script:
+    - python -m pip install --no-cache-dir ansible-core
+  script:
+    - ansible-playbook --syntax-check -i ansible/inventory.ini ansible/docker-engine-playbook.yml
+    - ansible-playbook --syntax-check -i ansible/inventory.ini ansible/deploy-blue-green.yml
+
+build:compose-plan:
+  stage: build
+  image: docker:27-cli
+  variables:
+    DB_HOST: ci-db
+    DB_PORT: "5432"
+    DB_USER: ci-user
+    DB_PASSWORD: ci-placeholder
+    DB_NAME: qatu_ci
+    DB_SCHEMA: public
+    NODE_ENV: test
+    JWT_SECRET: ci-placeholder-not-a-secret
+    QATU_BACKEND_IMAGE: registry.example.invalid/qatu/backend:ci
+    QATU_FRONTEND_IMAGE: registry.example.invalid/qatu/frontend:ci
+  before_script:
+    - apk add --no-cache docker-cli-compose
+    - docker compose version
+  script:
+    - docker compose -f infrastructure/docker-compose-shared.yml config --quiet
+    - docker compose -f infrastructure/docker-compose-blue.yml config --quiet
+    - docker compose -f infrastructure/docker-compose-green.yml config --quiet
+
+test:nginx-config:
+  stage: test
+  image: nginx:1.27-alpine
+  script:
+    - cp infrastructure/nginx/nginx.conf /etc/nginx/nginx.conf
+    - cp -R infrastructure/nginx/conf.d/. /etc/nginx/conf.d/
+    - sed -i -e 's/server sonarqube:9000;/server 127.0.0.1:9000;/' /etc/nginx/nginx.conf
+    - sed -i -e 's/server frontend-blue:80;/server 127.0.0.1:80;/' -e 's/server backend-blue:3000;/server 127.0.0.1:3000;/' /etc/nginx/conf.d/app.conf
+    - nginx -t
+
+deploy:infrastructure:
+  stage: deploy
+  script:
+    - echo "Deployment is intentionally disabled for the Lab 1 CI baseline."
+  when: manual
+  allow_failure: true
