@@ -1,0 +1,53 @@
+name: falco
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:?run scripts/generate-dev-env.sh first}
+      POSTGRES_USER: ${DB_USER:?run scripts/generate-dev-env.sh first}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run scripts/generate-dev-env.sh first}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ../../backend/src/scripts/types.sql:/docker-entrypoint-initdb.d/01-types.sql:ro
+      - ../../backend/src/scripts/qatu_db_tables.sql:/docker-entrypoint-initdb.d/02-tables.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  backend:
+    build: ../../backend
+    image: registry.gitlab.com/jala-university1/cohort-3/es.cssa-366.ga.t2.26.m3/sb/falco/backend:${IMAGE_TAG:-local}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      GOOGLE_SERVICE_ACCOUNT_JSON: ${GOOGLE_SERVICE_ACCOUNT_JSON:?run scripts/generate-dev-env.sh first}
+    volumes:
+      - backend-uploads:/app/uploads
+    ports:
+      - "3000:3000"
+
+  frontend:
+    build: ../../frontend
+    image: registry.gitlab.com/jala-university1/cohort-3/es.cssa-366.ga.t2.26.m3/sb/falco/frontend:${IMAGE_TAG:-local}
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
+volumes:
+  db-data:
+  backend-uploads:
