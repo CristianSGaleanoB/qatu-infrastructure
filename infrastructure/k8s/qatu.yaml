@@ -1,0 +1,246 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: qatu
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  namespace: qatu
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backend-uploads
+  namespace: qatu
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frontend-proxy
+  namespace: qatu
+data:
+  default.conf: |
+    server {
+      listen 80;
+      root /usr/share/nginx/html;
+      index index.html;
+      location /api/ {
+        proxy_pass http://backend:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      }
+      location /uploads/ {
+        proxy_pass http://backend:3000;
+      }
+      location / { try_files $uri $uri/ /index.html; }
+    }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mosquitto-config
+  namespace: qatu
+data:
+  mosquitto.conf: |
+    listener 1883
+    protocol mqtt
+    listener 9001
+    protocol websockets
+    allow_anonymous true
+    persistence false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mosquitto
+  namespace: qatu
+spec:
+  type: ClusterIP
+  selector: {app: mosquitto}
+  ports:
+    - {name: mqtt, port: 1883, targetPort: 1883}
+    - {name: websocket, port: 9001, targetPort: 9001}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mosquitto
+  namespace: qatu
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: mosquitto}
+  template:
+    metadata:
+      labels: {app: mosquitto}
+    spec:
+      containers:
+        - name: mosquitto
+          image: eclipse-mosquitto:2
+          ports:
+            - {containerPort: 1883}
+            - {containerPort: 9001}
+          volumeMounts:
+            - {name: config, mountPath: /mosquitto/config/mosquitto.conf, subPath: mosquitto.conf, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: mosquitto-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+  namespace: qatu
+spec:
+  selector: {app: db}
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: db
+  namespace: qatu
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: db}
+  template:
+    metadata:
+      labels: {app: db}
+    spec:
+      containers:
+        - name: db
+          image: postgres:16-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: qatu
+            - name: POSTGRES_USER
+              value: qatu
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: db-credentials, key: password}
+          readinessProbe:
+            exec:
+              command: [pg_isready, -U, qatu, -d, qatu]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: postgres-data}
+        - name: init
+          configMap: {name: db-init}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: qatu
+spec:
+  type: NodePort
+  selector: {app: backend}
+  ports:
+    - {port: 3000, targetPort: 3000, nodePort: 30300}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: qatu
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: backend}
+  template:
+    metadata:
+      labels: {app: backend}
+    spec:
+      containers:
+        - name: backend
+          image: qatu-backend:lab4
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+          env:
+            - {name: NODE_ENV, value: production}
+            - {name: PORT, value: "3000"}
+            - {name: DB_HOST, value: db}
+            - {name: DB_PORT, value: "5432"}
+            - {name: DB_NAME, value: qatu}
+            - {name: DB_USER, value: qatu}
+            - {name: MQTT_BROKER_URL, value: "mqtt://mosquitto:1883"}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: db-credentials, key: password}
+          readinessProbe:
+            httpGet: {path: /, port: 3000}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+            - {name: uploads, mountPath: /app/uploads}
+            - {name: firebase, mountPath: /app/firebase-admin-sdk.json, subPath: firebase-admin-sdk.json, readOnly: true}
+      volumes:
+        - name: uploads
+          persistentVolumeClaim: {claimName: backend-uploads}
+        - name: firebase
+          secret: {secretName: firebase-admin}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: qatu
+spec:
+  type: NodePort
+  selector: {app: frontend}
+  ports:
+    - {port: 80, targetPort: 80, nodePort: 30080}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: qatu
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: frontend}
+  template:
+    metadata:
+      labels: {app: frontend}
+    spec:
+      containers:
+        - name: frontend
+          image: qatu-frontend:lab4
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 80
+          readinessProbe:
+            httpGet: {path: /, port: 80}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+            - {name: proxy, mountPath: /etc/nginx/conf.d/default.conf, subPath: default.conf, readOnly: true}
+      volumes:
+        - name: proxy
+          configMap: {name: frontend-proxy}
