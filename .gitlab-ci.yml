@@ -128,9 +128,11 @@ plan:terraform:
   stage: plan
   extends: .cluster-job
   script:
-    # Keep the deployed tag of the component that did not change.
-    - export TF_VAR_backend_image_tag="${BACKEND_IMAGE_TAG:-$(terraform output -raw backend_image_tag 2>/dev/null || echo latest)}"
-    - export TF_VAR_frontend_image_tag="${FRONTEND_IMAGE_TAG:-$(terraform output -raw frontend_image_tag 2>/dev/null || echo latest)}"
+    # Keep the deployed tag of the component that did not change (read from
+    # the outputs in the remote state; "latest" only before the first apply).
+    - terraform output -no-color -json > current-outputs.json
+    - export TF_VAR_backend_image_tag="${BACKEND_IMAGE_TAG:-$(jq -r '.backend_image_tag.value // "latest"' current-outputs.json)}"
+    - export TF_VAR_frontend_image_tag="${FRONTEND_IMAGE_TAG:-$(jq -r '.frontend_image_tag.value // "latest"' current-outputs.json)}"
     - echo "backend_image_tag=$TF_VAR_backend_image_tag frontend_image_tag=$TF_VAR_frontend_image_tag"
     - printf 'PLANNED_BACKEND_TAG=%s\nPLANNED_FRONTEND_TAG=%s\n' "$TF_VAR_backend_image_tag" "$TF_VAR_frontend_image_tag" > "$CI_PROJECT_DIR/image-tags.env"
     - terraform plan -no-color -out=tfplan
