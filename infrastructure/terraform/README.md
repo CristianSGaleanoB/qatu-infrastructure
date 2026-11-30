@@ -67,7 +67,7 @@ Secret.
 
 ```
 terraform output
-api_via_frontend_url = "http://<node-ip>:30080/api/"
+api_via_frontend_url = "http://<node-ip>:30080/api/categories"
 backend_url          = "http://<node-ip>:30300"
 frontend_url         = "http://<node-ip>:30080"
 node_ip              = "<node-ip>"
