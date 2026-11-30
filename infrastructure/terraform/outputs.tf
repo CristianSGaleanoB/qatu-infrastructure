@@ -48,8 +48,8 @@ output "backend_url" {
 }
 
 output "api_via_frontend_url" {
-  description = "Backend API reached through the frontend nginx proxy."
-  value       = "http://${local.node_ip}:${var.frontend_node_port}/api/"
+  description = "Public backend API route (reads PostgreSQL) reached through the frontend nginx proxy."
+  value       = "http://${local.node_ip}:${var.frontend_node_port}/api/categories"
 }
 
 output "services" {
