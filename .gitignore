@@ -18,3 +18,14 @@ id_ecdsa
 id_ed25519
 firebase-admin-sdk.json
 service-account*.json
+
+# Terraform working files, local state, plans and real variable files.
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+*.tfplan
+plan.txt
+outputs.json
+*.tfvars
+!*.tfvars.example

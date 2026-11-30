@@ -1,8 +1,86 @@
+# Infrastructure pipeline
+#
+#   check  -> syntax, format and lint of Terraform, Ansible, Compose and Nginx
+#   plan   -> terraform plan with the image tags received from the app pipelines
+#   deploy -> terraform apply with the planned image tags (manual approval on main)
+#   verify -> rollout, pod, service and HTTP checks against the cluster
+#
+# The plan, deploy and verify jobs run on the project runner installed on the
+# MicroK8s host (tag "microk8s"), because the cluster API is not public.
+#
+# Registry access: the cluster pulls the private images with the job token of
+# the running job (gitlab-ci-token / CI_JOB_TOKEN). No long-lived registry
+# credential is stored; pulled images stay cached on the node (IfNotPresent).
+
 stages:
   - check
-  - build
-  - test
+  - plan
   - deploy
+  - verify
+
+variables:
+  TF_ROOT: infrastructure/terraform
+  TF_STATE_NAME: microk8s
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_HTTP_ADDRESS: ${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/terraform/state/${TF_STATE_NAME}
+  TF_HTTP_LOCK_ADDRESS: ${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/terraform/state/${TF_STATE_NAME}/lock
+  TF_HTTP_UNLOCK_ADDRESS: ${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/terraform/state/${TF_STATE_NAME}/lock
+  TF_HTTP_LOCK_METHOD: POST
+  TF_HTTP_UNLOCK_METHOD: DELETE
+  TF_HTTP_USERNAME: gitlab-ci-token
+  TF_HTTP_RETRY_WAIT_MIN: "5"
+  # Lab Firebase Admin file kept on the runner host, outside Git.
+  FIREBASE_ADMIN_JSON: /etc/qatu/firebase-admin.json
+  # Image tags. The backend and frontend pipelines send their own tag when
+  # they trigger this pipeline; an empty value keeps the tag currently deployed.
+  BACKEND_IMAGE_TAG:
+    value: ""
+    description: "Backend image tag to deploy (empty keeps the current one)."
+  FRONTEND_IMAGE_TAG:
+    value: ""
+    description: "Frontend image tag to deploy (empty keeps the current one)."
+
+.terraform-image:
+  image:
+    name: hashicorp/terraform:1.9.8
+    entrypoint: [""]
+
+.cluster-job:
+  tags:
+    - microk8s
+  before_script:
+    - export TF_HTTP_PASSWORD="$CI_JOB_TOKEN"
+    - export TF_VAR_registry_username="gitlab-ci-token"
+    - export TF_VAR_registry_password="$CI_JOB_TOKEN"
+    - export TF_VAR_firebase_admin_json="$(cat "$FIREBASE_ADMIN_JSON")"
+    - cd "$TF_ROOT"
+    - terraform init -reconfigure -no-color
+
+# --- check ------------------------------------------------------------------
+
+check:terraform:
+  stage: check
+  extends: .terraform-image
+  script:
+    - cd "$TF_ROOT"
+    - terraform fmt -check -recursive -diff
+    - terraform init -backend=false -no-color
+    - terraform validate -no-color
+
+check:tflint:
+  stage: check
+  image:
+    name: ghcr.io/terraform-linters/tflint:v0.55.1
+    entrypoint: [""]
+  script:
+    - tflint --chdir="$TF_ROOT" --format=compact
+
+check:shellcheck:
+  stage: check
+  image: koalaman/shellcheck-alpine:v0.10.0
+  script:
+    - shellcheck "$TF_ROOT/scripts/verify.sh" infrastructure/k8s/deploy-local.sh
 
 check:ansible:
   stage: check
@@ -13,8 +91,8 @@ check:ansible:
     - ansible-playbook --syntax-check -i ansible/inventory.ini ansible/docker-engine-playbook.yml
     - ansible-playbook --syntax-check -i ansible/inventory.ini ansible/deploy-blue-green.yml
 
-build:compose-plan:
-  stage: build
+check:compose:
+  stage: check
   image: docker:27-cli
   variables:
     DB_HOST: ci-db
@@ -29,14 +107,13 @@ build:compose-plan:
     QATU_FRONTEND_IMAGE: registry.example.invalid/qatu/frontend:ci
   before_script:
     - apk add --no-cache docker-cli-compose
-    - docker compose version
   script:
     - docker compose -f infrastructure/docker-compose-shared.yml config --quiet
     - docker compose -f infrastructure/docker-compose-blue.yml config --quiet
     - docker compose -f infrastructure/docker-compose-green.yml config --quiet
 
-test:nginx-config:
-  stage: test
+check:nginx:
+  stage: check
   image: nginx:1.27-alpine
   script:
     - cp infrastructure/nginx/nginx.conf /etc/nginx/nginx.conf
@@ -45,9 +122,70 @@ test:nginx-config:
     - sed -i -e 's/server frontend-blue:80;/server 127.0.0.1:80;/' -e 's/server backend-blue:3000;/server 127.0.0.1:3000;/' /etc/nginx/conf.d/app.conf
     - nginx -t
 
-deploy:infrastructure:
-  stage: deploy
+# --- plan -------------------------------------------------------------------
+
+plan:terraform:
+  stage: plan
+  extends: .cluster-job
   script:
-    - echo "Deployment is intentionally disabled for the Lab 1 CI baseline."
-  when: manual
-  allow_failure: true
+    # Keep the deployed tag of the component that did not change.
+    - export TF_VAR_backend_image_tag="${BACKEND_IMAGE_TAG:-$(terraform output -raw backend_image_tag 2>/dev/null || echo latest)}"
+    - export TF_VAR_frontend_image_tag="${FRONTEND_IMAGE_TAG:-$(terraform output -raw frontend_image_tag 2>/dev/null || echo latest)}"
+    - echo "backend_image_tag=$TF_VAR_backend_image_tag frontend_image_tag=$TF_VAR_frontend_image_tag"
+    - printf 'PLANNED_BACKEND_TAG=%s\nPLANNED_FRONTEND_TAG=%s\n' "$TF_VAR_backend_image_tag" "$TF_VAR_frontend_image_tag" > "$CI_PROJECT_DIR/image-tags.env"
+    - terraform plan -no-color -out=tfplan
+    - terraform show -no-color tfplan > plan.txt
+  artifacts:
+    access: developer
+    expire_in: 1 week
+    paths:
+      - $TF_ROOT/plan.txt
+    reports:
+      dotenv: image-tags.env
+
+# --- deploy -----------------------------------------------------------------
+
+deploy:terraform:
+  stage: deploy
+  extends: .cluster-job
+  needs:
+    - plan:terraform
+  script:
+    # Same tags the plan job resolved (dotenv artifact), so CI and CD deploy
+    # the same images. The plan is recomputed here only because the pull
+    # secret must carry this job's token.
+    - export TF_VAR_backend_image_tag="$PLANNED_BACKEND_TAG"
+    - export TF_VAR_frontend_image_tag="$PLANNED_FRONTEND_TAG"
+    - echo "Deploying backend=$TF_VAR_backend_image_tag frontend=$TF_VAR_frontend_image_tag"
+    - terraform plan -no-color -out=deploy.tfplan
+    - terraform apply -no-color deploy.tfplan
+    - terraform output -no-color
+    - terraform output -json > outputs.json
+    - echo "FRONTEND_URL=$(terraform output -raw frontend_url)" > "$CI_PROJECT_DIR/deploy.env"
+  artifacts:
+    access: developer
+    expire_in: 1 month
+    paths:
+      - $TF_ROOT/outputs.json
+    reports:
+      dotenv: deploy.env
+  environment:
+    name: microk8s
+    url: $FRONTEND_URL
+  resource_group: microk8s
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+
+# --- verify -----------------------------------------------------------------
+
+verify:deployment:
+  stage: verify
+  tags:
+    - microk8s
+  needs:
+    - deploy:terraform
+  script:
+    - bash "$TF_ROOT/scripts/verify.sh" "$TF_ROOT/outputs.json"
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

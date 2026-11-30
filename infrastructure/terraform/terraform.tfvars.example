@@ -1,0 +1,14 @@
+# Example values for a local run. In the pipeline these come from CI/CD
+# variables (TF_VAR_*), never from a committed file.
+kubeconfig_path    = "~/.kube/config"
+namespace          = "qatu"
+backend_image_tag  = "a1b2c3d4"
+frontend_image_tag = "e5f6a7b8"
+backend_node_port  = 30300
+frontend_node_port = 30080
+
+# Sensitive: provide through TF_VAR_registry_username, TF_VAR_registry_password
+# and TF_VAR_firebase_admin_json.
+# registry_username   = ""
+# registry_password   = ""
+# firebase_admin_json = ""
