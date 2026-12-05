@@ -1,0 +1,10 @@
+groups:
+  - name: qatu-backend
+    rules:
+      - alert: QatuBackendMetricsUnavailable
+        expr: up{job="qatu-backend"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus cannot scrape Qatu's backend metrics"

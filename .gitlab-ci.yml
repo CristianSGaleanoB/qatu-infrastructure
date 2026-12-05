@@ -18,6 +18,10 @@ stages:
   - deploy
   - verify
 
+# Ordinary checks must not fall back to either privileged cluster shell runner.
+default:
+  tags: [saas-linux-small-amd64]
+
 variables:
   TF_ROOT: infrastructure/terraform
   TF_STATE_NAME: microk8s
@@ -80,7 +84,44 @@ check:shellcheck:
   stage: check
   image: koalaman/shellcheck-alpine:v0.10.0
   script:
-    - shellcheck "$TF_ROOT/scripts/verify.sh" infrastructure/k8s/deploy-local.sh
+    - shellcheck "$TF_ROOT/scripts/verify.sh" infrastructure/k8s/deploy-local.sh "$TF_ROOT/observability/scripts/verify.sh"
+
+check:observability-terraform:
+  stage: check
+  extends: .terraform-image
+  tags: [saas-linux-small-amd64]
+  inherit:
+    variables: false
+  script:
+    - cd infrastructure/terraform/observability
+    - terraform fmt -check -recursive -diff
+    - terraform init -backend=false -lockfile=readonly -input=false -no-color
+    - terraform validate -no-color
+    - terraform test -no-color
+
+check:observability-rules:
+  stage: check
+  image:
+    name: prom/prometheus:v3.15.1
+    entrypoint: [""]
+  tags: [saas-linux-small-amd64]
+  inherit:
+    variables: false
+  script:
+    - cd infrastructure/terraform/observability
+    - promtool check rules config/alerts.yaml
+    - promtool test rules tests/alerts.test.yaml
+
+check:observability-alertmanager:
+  stage: check
+  image:
+    name: prom/alertmanager:v0.30.1
+    entrypoint: [""]
+  tags: [saas-linux-small-amd64]
+  inherit:
+    variables: false
+  script:
+    - amtool check-config infrastructure/terraform/observability/config/alertmanager.yaml
 
 check:ansible:
   stage: check
@@ -127,6 +168,10 @@ check:nginx:
 plan:terraform:
   stage: plan
   extends: .cluster-job
+  rules:
+    - if: '$OBSERVABILITY_LAB == "true"'
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   script:
     # Keep the deployed tag of the component that did not change (read from
     # the outputs in the remote state; "latest" only before the first apply).
@@ -176,6 +221,8 @@ deploy:terraform:
     url: $FRONTEND_URL
   resource_group: microk8s
   rules:
+    - if: '$OBSERVABILITY_LAB == "true"'
+      when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: manual
 
@@ -190,4 +237,52 @@ verify:deployment:
   script:
     - bash "$TF_ROOT/scripts/verify.sh" "$TF_ROOT/outputs.json"
   rules:
+    - if: '$OBSERVABILITY_LAB == "true"'
+      when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# This opt-in pipeline must never use the shared "microk8s" runner or state.
+.observability-lab:
+  tags: [qatu-observability-local]
+  inherit:
+    variables: false
+  variables:
+    TF_IN_AUTOMATION: "true"
+    TF_INPUT: "false"
+  resource_group: qatu-observability-local
+  before_script:
+    - test -n "${OBSERVABILITY_LAB_RUNNER_ID:-}" && test "$CI_RUNNER_ID" = "$OBSERVABILITY_LAB_RUNNER_ID"
+    - umask 077
+    - export TF_VAR_kubeconfig_path="$HOME/.config/qatu-observability/kubeconfig"
+    - export OBSERVABILITY_STATE_DIR="$HOME/.local/state/qatu-observability"
+    - test -s "$TF_VAR_kubeconfig_path"
+    - mkdir -p "$OBSERVABILITY_STATE_DIR"
+    - cd infrastructure/terraform/observability
+    - terraform init -reconfigure -lockfile=readonly -no-color -backend-config="path=$OBSERVABILITY_STATE_DIR/terraform.tfstate"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $OBSERVABILITY_LAB == "true" && $CI_COMMIT_REF_PROTECTED == "true"'
+      when: manual
+      allow_failure: false
+
+plan:observability-lab:
+  stage: plan
+  extends: .observability-lab
+  script:
+    - terraform plan -no-color -out="$OBSERVABILITY_STATE_DIR/$CI_PIPELINE_ID.tfplan"
+
+deploy:observability-lab:
+  stage: deploy
+  extends: .observability-lab
+  needs: [plan:observability-lab]
+  environment:
+    name: qatu-observability-local
+  script:
+    - terraform apply -no-color "$OBSERVABILITY_STATE_DIR/$CI_PIPELINE_ID.tfplan"
+    - rm -f -- "$OBSERVABILITY_STATE_DIR/$CI_PIPELINE_ID.tfplan"
+
+verify:observability-lab:
+  stage: verify
+  extends: .observability-lab
+  needs: [deploy:observability-lab]
+  script:
+    - bash scripts/verify.sh

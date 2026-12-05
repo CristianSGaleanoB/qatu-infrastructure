@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 
-if [ "$#" -ne 2 ]; then
-  echo "Usage: bash deploy-local.sh WEB_CONFIG_FILE FIREBASE_ADMIN_JSON" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ] || { [ "$#" -eq 3 ] && [ "$3" != "--observability" ]; }; then
+  echo "Usage: bash deploy-local.sh WEB_CONFIG_FILE FIREBASE_ADMIN_JSON [--observability]" >&2
   exit 2
 fi
 web_config=$1
@@ -38,6 +38,12 @@ for var in VITE_FIREBASE_API_KEY VITE_FIREBASE_AUTH_DOMAIN VITE_FIREBASE_PROJECT
 done
 
 microk8s status --wait-ready >/dev/null
+if [ "$#" -eq 3 ]; then
+  microk8s kubectl -n qatu get configmap qatu-observability-proxy >/dev/null || {
+    echo "Apply the local observability Terraform root before enabling instrumentation." >&2
+    exit 1
+  }
+fi
 docker build -t qatu-backend:lab4 "$backend_dir"
 docker build -t qatu-frontend:lab4 \
   --build-arg "VITE_FIREBASE_API_KEY=${VITE_FIREBASE_API_KEY}" \
@@ -75,7 +81,11 @@ else
   echo "Existing firebase-admin Secret preserved; update it deliberately when rotating credentials."
 fi
 
-microk8s kubectl apply -f "$script_dir/qatu.yaml"
+if [ "$#" -eq 3 ]; then
+  microk8s kubectl apply -k "$script_dir/../observability/qatu-overlay"
+else
+  microk8s kubectl apply -f "$script_dir/qatu.yaml"
+fi
 microk8s kubectl -n qatu rollout restart deployment/backend deployment/frontend
 microk8s kubectl -n qatu rollout status deployment/db --timeout=180s
 microk8s kubectl -n qatu rollout status deployment/backend --timeout=180s

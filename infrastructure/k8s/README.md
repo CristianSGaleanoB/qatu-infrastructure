@@ -37,3 +37,10 @@ Capture the MicroK8s node and Kompose version, generated manifests, `kubectl -n 
 ## Local script checks
 
 Run `bash infrastructure/infrastructure/k8s/tests/test-deploy-local.sh` from the workspace root. The test substitutes Docker, MicroK8s and OpenSSL with local stubs; it checks Secret creation and preservation, lookup errors and the existing-PVC guard. It does not deploy or validate real containers, network access or Firebase.
+
+## Optional observability
+
+On a disposable VM only, follow the [Week 6 observability guide](../terraform/observability/README.md)
+before invoking `deploy-local.sh` with `--observability` as the third argument.
+The default two-argument deployment does not enable the browser OTLP route,
+backend OTLP exporter, or dedicated internal metrics listener.

@@ -1,0 +1,18 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: qatu
+spec:
+  template:
+    spec:
+      containers:
+        - name: frontend
+          volumeMounts:
+            - name: telemetry-proxy
+              mountPath: /etc/nginx/qatu-routes
+              readOnly: true
+      volumes:
+        - name: telemetry-proxy
+          configMap:
+            name: qatu-observability-proxy
