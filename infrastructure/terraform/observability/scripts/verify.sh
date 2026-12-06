@@ -18,9 +18,22 @@ done
 proxy="/api/v1/namespaces/observability/services"
 "${kube[@]}" get --raw "$proxy/http:prometheus:http/proxy/api/v1/query?query=up%7Bjob%3D%22qatu-backend%22%7D" |
   jq -e '.status == "success" and any(.data.result[]; .value[1] == "1")' >/dev/null
-"${kube[@]}" get --raw "$proxy/http:grafana:http/proxy/api/dashboards/uid/qatu-overview" |
-  jq -e '.dashboard.uid == "qatu-overview"' >/dev/null
+dashboard=$("${kube[@]}" get --raw "$proxy/http:grafana:http/proxy/api/dashboards/uid/qatu-overview")
+jq -e '.dashboard.uid == "qatu-overview" and
+  ([.dashboard.panels[].id] | contains([1, 2, 3, 4, 5]))' <<<"$dashboard" >/dev/null
 "${kube[@]}" get --raw "$proxy/http:loki:http/proxy/ready" >/dev/null
+# Evaluate the provisioned queries even when the lab has no application traffic.
+# Grafana normally expands the rate window; one minute covers four scrape intervals.
+while IFS=$'\t' read -r source expression; do
+  case "$source" in
+    prometheus) endpoint="prometheus:http/proxy/api/v1/query" ;;
+    loki) endpoint="loki:http/proxy/loki/api/v1/query_range" ;;
+    *) echo "Unexpected dashboard datasource: $source" >&2; exit 1 ;;
+  esac
+  "${kube[@]}" get --raw "$proxy/http:$endpoint?query=$expression" |
+    jq -e '.status == "success"' >/dev/null
+done < <(jq -r '.dashboard.panels[] | .datasource.type as $source | .targets[] |
+  [$source, (.expr | split("$__rate_interval") | join("1m") | @uri)] | @tsv' <<<"$dashboard")
 "${kube[@]}" get --raw "$proxy/http:tempo:http/proxy/ready" >/dev/null
 "${kube[@]}" get --raw "$proxy/http:alertmanager:http/proxy/-/ready" >/dev/null
 printf '%s\n' "Observed: eight rollouts, Qatu metrics scrape, Grafana dashboard, Loki/Tempo readiness and Alertmanager status."
