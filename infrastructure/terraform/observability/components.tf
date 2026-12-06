@@ -57,6 +57,8 @@ locals {
         GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION = "true"
         GF_ANALYTICS_REPORTING_ENABLED             = "false"
         GF_ANALYTICS_CHECK_FOR_UPDATES             = "false"
+        # Anonymous viewers need Explore to inspect Loki logs and Tempo traces.
+        GF_USERS_VIEWERS_CAN_EDIT = "true"
       }
       config = {
         "datasources.yaml" = file("${local.config_dir}/grafana-datasources.yaml")
