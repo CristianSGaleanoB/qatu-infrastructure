@@ -170,6 +170,13 @@ resource "kubernetes_deployment_v1" "component" {
       }
     }
   }
+
+  # A fresh Grafana runs its database migrations before reporting ready,
+  # which can exceed the provider's 10-minute default on a slow lab disk.
+  timeouts {
+    create = "20m"
+    update = "20m"
+  }
 }
 
 resource "kubernetes_service_v1" "component" {
