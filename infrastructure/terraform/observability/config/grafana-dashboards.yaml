@@ -1,0 +1,9 @@
+apiVersion: 1
+
+providers:
+  - name: qatu
+    folder: Qatu
+    type: file
+    editable: false
+    options:
+      path: /etc/qatu/dashboards

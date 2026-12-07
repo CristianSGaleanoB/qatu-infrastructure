@@ -1,0 +1,28 @@
+rule_files:
+  - ../config/alerts.yaml
+evaluation_interval: 15s
+
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'up{job="qatu-backend",instance="backend-metrics:9464"}'
+        values: "0x4 1x4"
+      - series: 'up{job="prometheus",instance="localhost:9090"}'
+        values: "0x9"
+
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: QatuBackendMetricsUnavailable
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: QatuBackendMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              job: qatu-backend
+              instance: backend-metrics:9464
+              severity: warning
+            exp_annotations:
+              summary: "Prometheus cannot scrape Qatu's backend metrics"
+      - eval_time: 1m15s
+        alertname: QatuBackendMetricsUnavailable
+        exp_alerts: []

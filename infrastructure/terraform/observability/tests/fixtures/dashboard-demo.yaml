@@ -1,0 +1,84 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dashboard-demo
+  namespace: qatu-dashboard-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: backend, component: dashboard-demo}
+  template:
+    metadata:
+      labels: {app: backend, component: dashboard-demo}
+    spec:
+      containers:
+        - name: backend
+          image: python:3.13-alpine
+          command: [python, -u, -c]
+          args:
+            - |
+              import json
+              import time
+              from collections import Counter
+              from http.server import BaseHTTPRequestHandler, HTTPServer
+
+              routes = {"/ok": 200, "/missing": 404, "/error": 500}
+              counts = Counter()
+              durations = Counter()
+              buckets = Counter()
+              limits = (0.01, 0.05, 0.1, 0.25, 1.0)
+
+              def metrics():
+                  lines = ["# TYPE http_requests_total counter",
+                           "# TYPE http_request_duration_seconds histogram"]
+                  for route, status in routes.items():
+                      labels = f'method="GET",route="{route}",status_code="{status}"'
+                      lines.append(f"http_requests_total{{{labels}}} {counts[route]}")
+                      for limit in limits:
+                          lines.append(f'http_request_duration_seconds_bucket{{{labels},le="{limit}"}} {buckets[route, limit]}')
+                      lines.append(f'http_request_duration_seconds_bucket{{{labels},le="+Inf"}} {counts[route]}')
+                      lines.append(f"http_request_duration_seconds_count{{{labels}}} {counts[route]}")
+                      lines.append(f"http_request_duration_seconds_sum{{{labels}}} {durations[route]}")
+                  return "\n".join(lines) + "\n"
+
+              class Handler(BaseHTTPRequestHandler):
+                  def log_message(self, *args):
+                      pass
+
+                  def do_GET(self):
+                      if self.path == "/metrics":
+                          self.send_response(200)
+                          self.send_header("Content-Type", "text/plain; version=0.0.4")
+                          self.end_headers()
+                          self.wfile.write(metrics().encode())
+                          return
+                      if self.path not in routes:
+                          self.send_error(404)
+                          return
+                      status = routes[self.path]
+                      start = time.monotonic()
+                      time.sleep(0.12 if status == 500 else 0.02)
+                      self.send_response(status)
+                      self.end_headers()
+                      elapsed = time.monotonic() - start
+                      counts[self.path] += 1
+                      durations[self.path] += elapsed
+                      for limit in limits:
+                          if elapsed <= limit:
+                              buckets[self.path, limit] += 1
+                      print(json.dumps(dict(event="http_request", method="GET", route=self.path,
+                                            status_code=status, duration_ms=elapsed * 1000)))
+
+              HTTPServer(("0.0.0.0", 9464), Handler).serve_forever()
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend-metrics
+  namespace: qatu-dashboard-demo
+spec:
+  selector: {app: backend, component: dashboard-demo}
+  ports:
+    - name: metrics
+      port: 9464
+      targetPort: 9464

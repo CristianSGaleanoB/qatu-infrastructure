@@ -1,0 +1,16 @@
+location = /qatu-observability-config.json {
+    default_type application/json;
+    add_header Cache-Control "no-store" always;
+    alias /etc/nginx/qatu-routes/runtime.json;
+}
+
+location = /otel/v1/traces {
+    if ($request_method != POST) { return 405; }
+    client_max_body_size 512k;
+    access_log off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 10s;
+    proxy_set_header Authorization "";
+    proxy_set_header Cookie "";
+    proxy_pass ${otlp_endpoint}/v1/traces;
+}

@@ -10,6 +10,10 @@ This repository contains Qatu's infrastructure and deployment automation: shared
 
 The shared compose configuration exposes Nginx, Mosquitto on TCP 1883/WebSocket 9001, and SonarQube with its PostgreSQL database.
 
+For the Week 6 metrics, logs, traces and simulated alert lab, see
+[Run Qatu observability on an isolated local cluster](infrastructure/terraform/observability/README.md).
+This lab is separate from the shared Qatu Terraform state and runner.
+
 ## Architecture boundary
 
 | Component | Responsibility |

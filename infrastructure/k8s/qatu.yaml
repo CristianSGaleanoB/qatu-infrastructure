@@ -44,6 +44,9 @@ data:
       location /uploads/ {
         proxy_pass http://backend:3000;
       }
+      include /etc/nginx/qatu-routes/*.conf;
+      # The local observability overlay supplies an exact match with JSON instead.
+      location ~ ^/qatu-observability-config[.]json$ { return 404; }
       location / { try_files $uri $uri/ /index.html; }
     }
 ---
