@@ -6,20 +6,32 @@ resource "kubernetes_config_map_v1" "frontend_proxy" {
   }
 
   # nginx serves the SPA and forwards API and upload requests to the backend
-  # Service, so the browser only needs the frontend NodePort.
+  # Service, so the browser only needs the frontend NodePort. Connections to the
+  # backend are reused: one per request exhausts the pod's ports under load and
+  # nginx answers 502. They are recycled every 100 requests to reach the pods the
+  # HPA adds, and expire before the 5 s idle timeout of the Node.js server.
   data = {
     "default.conf" = <<-EOT
+      upstream backend {
+        server ${kubernetes_service_v1.backend.metadata[0].name}:${var.backend_port};
+        keepalive 32;
+        keepalive_requests 100;
+        keepalive_timeout 4s;
+      }
       server {
         listen 80;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         root /usr/share/nginx/html;
         index index.html;
         location /api/ {
-          proxy_pass http://${kubernetes_service_v1.backend.metadata[0].name}:${var.backend_port};
+          proxy_pass http://backend;
+          proxy_set_header Connection "";
           proxy_set_header Host $host;
           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         }
         location /uploads/ {
-          proxy_pass http://${kubernetes_service_v1.backend.metadata[0].name}:${var.backend_port};
+          proxy_pass http://backend;
         }
         location / { try_files $uri $uri/ /index.html; }
       }
@@ -55,7 +67,7 @@ resource "kubernetes_deployment_v1" "frontend" {
   }
 
   spec {
-    replicas = var.frontend_replicas
+    # No `replicas`: the HPA in autoscaling.tf owns the replica count.
 
     strategy {
       type = "RollingUpdate"
@@ -113,7 +125,7 @@ resource "kubernetes_deployment_v1" "frontend" {
           }
 
           resources {
-            requests = { cpu = "10m", memory = "32Mi" }
+            requests = { cpu = "50m", memory = "32Mi" }
             limits   = { memory = "128Mi" }
           }
 

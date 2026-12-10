@@ -68,6 +68,11 @@ output "services" {
   }
 }
 
+output "autoscaling" {
+  description = "HPA limits applied to each service, used by the verify job."
+  value       = var.autoscaling
+}
+
 output "deployments" {
   description = "Deployments managed by Terraform, used by the verify job."
   value = [
