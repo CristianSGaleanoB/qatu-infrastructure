@@ -36,14 +36,22 @@ done
 
 section "3. Pods Running and Ready"
 kubectl -n "$ns" get pods -o wide
+# An HPA may be adding or removing pods right now: ignore the ones being deleted
+# and give the new ones time to become Ready.
+pod_states() {
+  kubectl -n "$ns" get pods --field-selector=status.phase!=Succeeded -o json | jq -r '.items[] |
+    select(.metadata.deletionTimestamp == null) |
+    "\(.metadata.name) \(.status.phase) \(.status.containerStatuses[0].ready // false)"'
+}
+deadline=$((SECONDS + 120))
+while pod_states | grep -qv ' Running true$' && [ "$SECONDS" -lt "$deadline" ]; do sleep 5; done
 while read -r pod phase ready; do
   if [ "$phase" = "Running" ] && [ "$ready" = "true" ]; then
     pass "$pod is $phase and Ready"
   else
     fail "$pod phase=$phase ready=$ready"
   fi
-done < <(kubectl -n "$ns" get pods --field-selector=status.phase!=Succeeded \
-  -o jsonpath='{range .items[*]}{.metadata.name} {.status.phase} {.status.containerStatuses[0].ready}{"\n"}{end}')
+done < <(pod_states)
 
 section "4. Deployed images match the plan"
 for pair in "backend:$backend_image" "frontend:$frontend_image"; do

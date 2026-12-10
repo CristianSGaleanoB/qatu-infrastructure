@@ -54,13 +54,15 @@ check -> build -> test -> publish -> plan  ==trigger==>  check -> plan -> deploy
 | `frontend` | 1 to 4 | 50m | 60% of the request |
 
 - The limits come from the `autoscaling` variable. The Deployments do not set
-  `replicas`, so `terraform apply` never overrides the HPA.
+  `replicas`, so the HPA owns the replica count.
 - Scale-up adds up to two pods every 15 seconds. Scale-down waits for 60 seconds
   below the target and then removes one pod every 15 seconds.
 - The cluster must serve the `metrics.k8s.io` API. On MicroK8s enable it once with
   `microk8s enable metrics-server`.
 - The backend pods share the ReadWriteOnce uploads volume, which works on a single
-  node. A multi-node cluster needs a ReadWriteMany volume before scaling.
+  node. A multi-node cluster needs a ReadWriteMany volume before scaling, and a
+  long-lived read-only registry credential: the job token in the pull secret
+  expires, so a node without the cached image could not start new pods.
 - PostgreSQL and Mosquitto are stateful and stay at one replica.
 
 Run the load test from a host that reaches the NodePort, with `k6`, `kubectl` and
