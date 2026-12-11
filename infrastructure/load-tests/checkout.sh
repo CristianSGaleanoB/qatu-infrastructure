@@ -74,7 +74,7 @@ echo "Seeded ${seeded%,*} products and ${seeded#*,} buyers"
 
 export FIREBASE_WEB_API_KEY LOAD_SCRIPT="$here/checkout.js" TOKENS_FILE="$tokens_file" SUMMARY_FILE="$summary"
 run_status=0
-"$here/run.sh" "$base_url" "$results" 2>&1 | tee "$log" || run_status=$?
+bash "$here/run.sh" "$base_url" "$results" 2>&1 | tee "$log" || run_status=$?
 echo "Load and HPA sampling finished (exit $run_status)"
 
 failures=0
@@ -89,15 +89,18 @@ percent() { awk -v v="$1" 'BEGIN { printf "%.2f %%", v * 100 }'; }
 
 integrity() {
   [ -s "$summary" ] || { echo "FAIL: $summary was not written, so the database cannot be compared"; failures=$((failures + 1)); return; }
-  local created out_of_stock row products stored inconsistent negative flash_sold flash_left
+  local created unknown out_of_stock row products stored inconsistent negative flash_sold flash_left
   created=$(metric purchases_created count)
+  unknown=$(metric purchases_unknown count)
   out_of_stock=$(metric purchases_out_of_stock count)
   row=$(psql_db -v flash_stock="$flash_stock" <<'SQL'
 WITH seeded AS (
   SELECT p.id, p.stock, p.total_sales, p.slug = 'loadtest-flash-sale' AS flash,
          CASE WHEN p.slug = 'loadtest-flash-sale' THEN :flash_stock ELSE 1000000 END AS initial
-  FROM products p JOIN stores s ON s.id = p.store_id
-  WHERE s.slug LIKE 'loadtest-%' AND p.slug LIKE 'loadtest-%'
+  FROM products p
+  JOIN stores s ON s.id = p.store_id
+  JOIN users u ON u.id = s.seller_id
+  WHERE u.iam_id LIKE 'qatu-loadtest-seller-%' AND u.email LIKE '%@loadtest.qatu.invalid'
 ), sold AS (
   SELECT pu.product_id, count(*) AS purchases, sum(pu.quantity) AS units
   FROM purchases pu JOIN seeded ON seeded.id = pu.product_id
@@ -117,7 +120,12 @@ SQL
 
   echo "Integrity check"
   check "seeded products found" "$products" 401
-  check "purchases stored equal purchases_created" "$stored" "$created"
+  # A purchase whose answer never arrived (timeout, dropped connection) may or
+  # may not be stored, so the count is only bounded when that happened.
+  if [ "$unknown" -eq 0 ]; then check "purchases stored equal purchases_created" "$stored" "$created"
+  elif [ "$stored" -ge "$created" ] && [ "$stored" -le $((created + unknown)) ]; then
+    echo "OK: purchases stored ($stored) are between purchases_created ($created) and that plus $unknown unanswered purchases"
+  else echo "FAIL: purchases stored ($stored) are outside $created to $((created + unknown))"; failures=$((failures + 1)); fi
   check "products where initial stock - stock differs from the units sold or from total_sales" "$inconsistent" 0
   check "products with negative stock" "$negative" 0
   if [ "$flash_sold" -le "$flash_stock" ]; then echo "OK: flash sale sold $flash_sold of $flash_stock units"

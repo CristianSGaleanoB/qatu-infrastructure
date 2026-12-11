@@ -15,11 +15,15 @@ const peakBuyers = Number(__ENV.PEAK_BUYERS || 30);
 // Custom tokens of the seeded buyers (a JSON array), exchanged in setup().
 const customTokens = tokensFile ? JSON.parse(open(tokensFile)) : [];
 
+const flashBuyers = customTokens.length || peakBuyers;
+
 const exchangeUrl = 'https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken';
 const searchTerms = ['Loadtest', 'Product 1', 'Flash', 'Category 3'];
 
 const purchasesCreated = new Counter('purchases_created');
 const purchasesOutOfStock = new Counter('purchases_out_of_stock');
+// No HTTP answer at all: the purchase may or may not have been stored.
+const purchasesUnknown = new Counter('purchases_unknown');
 const purchaseFailed = new Rate('purchase_failed');
 const purchaseDuration = new Trend('purchase_duration', true);
 
@@ -48,18 +52,21 @@ const scenario = (exec, extra) => ({
 });
 
 export const options = {
+  // The token exchange of many buyers can take longer than the default minute.
+  setupTimeout: '5m',
   // Each iteration is a new visitor with its own connection. A kept-alive
   // connection stays on one pod and would never reach the new ones.
   noVUConnectionReuse: true,
   scenarios: {
     visitors: scenario('visitors', { stages: stagesFor(peakVisitors) }),
     buyers: scenario('buyers', { stages: stagesFor(peakBuyers) }),
-    // Starts inside the sustained peak: the buyers all want the same product.
+    // Starts inside the sustained peak. One VU per seeded buyer, so every
+    // buyer wants the same product at the same time.
     flash_sale: scenario('flashSale', {
       startTime: '2m',
       stages: [
-        { duration: '10s', target: peakBuyers },
-        { duration: '40s', target: peakBuyers },
+        { duration: '10s', target: flashBuyers },
+        { duration: '40s', target: flashBuyers },
         { duration: '10s', target: 0 },
       ],
     }),
@@ -89,9 +96,10 @@ export function setup() {
   const responses = http.batch(
     customTokens.map((token) => [
       'POST',
-      `${exchangeUrl}?key=${apiKey}`,
+      exchangeUrl,
       JSON.stringify({ token, returnSecureToken: true }),
-      { headers: { 'Content-Type': 'application/json' }, tags: { kind: 'auth', name: 'token-exchange' } },
+      // The key travels as a header, so a network error cannot print it in a URL.
+      { headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': apiKey }, tags: { kind: 'auth', name: 'token-exchange' } },
     ]),
   );
   const tokens = responses.map((res, i) => {
@@ -152,6 +160,7 @@ function purchase(headers, productId, quantity, flash) {
   purchaseDuration.add(res.timings.duration);
   if (res.status === 201) purchasesCreated.add(1);
   if (res.status === 409) purchasesOutOfStock.add(1);
+  if (res.status === 0) purchasesUnknown.add(1);
   const expected = res.status === 201 || (flash && res.status === 409);
   purchaseFailed.add(!expected);
   check(res, { 'purchase answered as expected': () => expected });

@@ -64,19 +64,21 @@ What `checkout-test` does, through `infrastructure/load-tests/checkout.sh`:
 2. Seeds PostgreSQL with `seed.sql` through `kubectl exec` into the `db`
    Deployment: 8 categories, 5 sellers with one store each, 400 products with a
    large stock, one `Flash Sale Loadtest` product with a small stock and the
-   buyers. Every row is marked (`@loadtest.qatu.invalid` emails, `qatu-loadtest-`
-   `iam_id` values, `loadtest-` slugs). Running it again deletes the purchases of
+   buyers. The seeded users are marked (`@loadtest.qatu.invalid` emails,
+   `qatu-loadtest-` `iam_id` values), and stores and products count as seeded
+   only when they belong to a seeded seller. Running it again deletes the purchases of
    the seeded products and restores their stock.
 3. Runs `checkout.js` through `run.sh`, so the HPAs are sampled every 10 seconds
    as in `test`. The script exchanges each custom token for an ID token with
    Firebase in `setup()`, then runs three scenarios through the frontend:
    `visitors` browse the catalogue anonymously, `buyers` read their profile and
-   buy products, and `flash_sale` makes every buyer compete for the small stock
-   during the peak (`201` and `409` are both expected answers). The profile
+   buy products, and `flash_sale` makes every seeded buyer compete for the small
+   stock during the peak (`201` and `409` are both expected answers). The profile
    ramps up for 1 minute, holds the peak for 3.5 minutes, spikes to twice the
    peak for 1 minute, recovers and ramps down.
 4. Compares the database with the k6 counters and prints `OK:` or `FAIL:` for
-   each check: purchases stored equal `purchases_created`, for every seeded
+   each check: purchases stored equal `purchases_created` (or lie between it and
+   that plus the purchases that got no answer, when there were any), for every seeded
    product the initial stock minus the stock equals the units sold and
    `total_sales`, no stock is negative, the flash sale did not oversell, and its
    stock is 0 when any purchase answered `409`.
@@ -118,8 +120,8 @@ results.
 | Variable for `checkout-test` | Use |
 | --- | --- |
 | `FIREBASE_WEB_API_KEY` | Required. Public Firebase web API key used to exchange the custom tokens |
-| `PEAK_VISITORS`, `PEAK_BUYERS` | Virtual users of the `visitors` scenario and of the `buyers` and `flash_sale` scenarios at the peak. Default: 60 and 30 |
-| `BUYERS` | Seeded buyers, one Firebase identity each. Default: 50 |
+| `PEAK_VISITORS`, `PEAK_BUYERS` | Virtual users of the `visitors` and `buyers` scenarios at the peak. Default: 60 and 30 |
+| `BUYERS` | Seeded buyers, one Firebase identity each, and virtual users of the `flash_sale` scenario. Default: 50 |
 | `FLASH_STOCK` | Initial stock of the flash-sale product. Default: 200 |
 
 On a MicroK8s host with `kubectl`, `jq`, `k6` and `curl`, run
