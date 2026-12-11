@@ -10,12 +10,12 @@ cluster is changed only through the infrastructure pipeline.
 | File | Content |
 | --- | --- |
 | `versions.tf` | Terraform and provider versions, `kubernetes` provider, GitLab HTTP state backend |
-| `variables.tf` | Images and tags, NodePorts, autoscaling limits, storage, database and secrets |
+| `variables.tf` | Images and tags, NodePorts, autoscaling limits, storage, database, secrets and the opt-in `observability` telemetry |
 | `main.tf` | Namespace, registry pull secret, generated DB password, Firebase Admin secret |
 | `database.tf` | PostgreSQL Deployment, PVC, ClusterIP Service and SQL init ConfigMap |
 | `mosquitto.tf` | MQTT broker (internal ClusterIP) |
-| `backend.tf` | Backend Deployment (init container waits for the DB), uploads PVC, NodePort Service |
-| `frontend.tf` | Frontend Deployment, nginx proxy ConfigMap (`/api`, `/uploads`), NodePort Service |
+| `backend.tf` | Backend Deployment (init container waits for the DB), uploads PVC, NodePort Service, optional headless `backend-metrics` Service |
+| `frontend.tf` | Frontend Deployment, nginx proxy ConfigMap (`/api`, `/uploads`, optional telemetry routes), NodePort Service |
 | `autoscaling.tf` | One `autoscaling/v2` HPA for the backend and one for the frontend |
 | `outputs.tf` | Node IP, endpoints, deployed images, Service exposure, autoscaling limits |
 | `scripts/verify.sh` | Post-deploy checks used by the `verify` stage |
@@ -75,6 +75,36 @@ events:
 ```bash
 bash infrastructure/load-tests/run.sh http://<node-ip>:30080 results
 ```
+
+## Observability
+
+The `observability` variable is off by default and the plan does not change.
+The stack that receives the telemetry is a separate root,
+[`observability/`](observability/README.md), deployed only on a disposable local
+cluster. Enable it with:
+
+```hcl
+observability = { enabled = true }
+# optional: otlp_endpoint = "http://otel-collector.observability.svc.cluster.local:4318", metrics_port = 9464
+```
+
+When enabled:
+
+- The backend gets the named port `metrics` and the variables
+  `OBSERVABILITY_METRICS_PORT` and `OTEL_EXPORTER_OTLP_ENDPOINT`.
+- The headless Service `backend-metrics` selects `app=backend`, so its DNS name
+  returns one address per ready pod, including each pod the HPA adds.
+- The frontend nginx serves `/qatu-observability-config.json` with
+  `{"tracingEnabled":true}` and proxies `POST /otel/v1/traces` to the collector
+  (512 KB body limit, no access log, `Authorization` and `Cookie` cleared). The
+  collector name is resolved through the cluster DNS (`kube-dns.kube-system`) on
+  each request, so the frontend starts and serves the shop even if the
+  observability stack does not exist yet; the trace route answers 502 until it does.
+- `otlp_endpoint` takes a fully qualified host (nginx ignores the DNS search
+  domains) and an optional port with no path, and
+  `metrics_port` must be between 1024 and 65535 and differ from `backend_port`.
+
+Disabling the variable again removes the Service and the telemetry settings.
 
 ## Runner and variables
 

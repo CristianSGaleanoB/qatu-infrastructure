@@ -179,3 +179,34 @@ variable "rollout_timeout" {
   type        = string
   default     = "5m"
 }
+
+variable "observability" {
+  description = <<-EOT
+    Opt-in telemetry for the stack in infrastructure/terraform/observability.
+    When enabled, the backend exposes Prometheus metrics on metrics_port through the
+    headless Service backend-metrics (one scrape target per pod) and sends traces to
+    otlp_endpoint, and the frontend nginx serves the browser tracing flag and proxies
+    POST /otel/v1/traces to the same collector. The host of otlp_endpoint must be fully
+    qualified, because nginx ignores the DNS search domains. With the default nothing changes.
+  EOT
+  type = object({
+    enabled       = bool
+    otlp_endpoint = optional(string, "http://otel-collector.observability.svc.cluster.local:4318")
+    metrics_port  = optional(number, 9464)
+  })
+  default = { enabled = false }
+
+  # The endpoint is written into the nginx configuration: host and optional
+  # port only, so no character can end the directive.
+  validation {
+    condition     = can(regex("^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$", var.observability.otlp_endpoint))
+    error_message = "observability.otlp_endpoint must be an http:// or https:// URL with a host and an optional port, without a path or a trailing slash."
+  }
+
+  # The check against backend_port is a precondition of the metrics Service:
+  # variable validations cannot read other variables before Terraform 1.9.
+  validation {
+    condition     = var.observability.metrics_port >= 1024 && var.observability.metrics_port <= 65535 && var.observability.metrics_port == floor(var.observability.metrics_port)
+    error_message = "observability.metrics_port must be an integer from 1024 to 65535."
+  }
+}

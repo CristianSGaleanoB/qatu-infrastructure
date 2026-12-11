@@ -24,10 +24,14 @@ run "local_signal_contract" {
 
   assert {
     condition = (
-      yamldecode(kubernetes_config_map_v1.component["prometheus"].data["prometheus.yaml"]).scrape_configs[0].static_configs[0].targets[0] == "backend-metrics.qatu.svc.cluster.local:9464" &&
+      yamldecode(kubernetes_config_map_v1.component["prometheus"].data["prometheus.yaml"]).scrape_configs[0].dns_sd_configs[0].names == ["backend-metrics.qatu.svc.cluster.local"] &&
+      yamldecode(kubernetes_config_map_v1.component["prometheus"].data["prometheus.yaml"]).scrape_configs[0].dns_sd_configs[0].type == "A" &&
+      yamldecode(kubernetes_config_map_v1.component["prometheus"].data["prometheus.yaml"]).scrape_configs[0].dns_sd_configs[0].port == 9464 &&
+      yamldecode(kubernetes_config_map_v1.component["prometheus"].data["prometheus.yaml"]).scrape_configs[0].dns_sd_configs[0].refresh_interval == "15s" &&
+      !can(yamldecode(kubernetes_config_map_v1.component["prometheus"].data["prometheus.yaml"]).scrape_configs[0].static_configs) &&
       yamldecode(kubernetes_config_map_v1.component["prometheus"].data["prometheus.yaml"]).scrape_configs[0].metrics_path == "/metrics"
     )
-    error_message = "Prometheus must scrape the dedicated internal metrics Service."
+    error_message = "Prometheus must discover one target per backend pod through DNS on the metrics Service."
   }
 
   assert {
@@ -65,6 +69,32 @@ run "local_signal_contract" {
   }
 
   assert {
+    condition = (
+      strcontains(kubernetes_config_map_v1.component["prometheus"].data["alerts.yaml"], "up{job=\"qatu-backend\"} == 0 or absent(up{job=\"qatu-backend\"})")
+    )
+    error_message = "The alert must also fire when the backend has no target at all."
+  }
+
+  assert {
+    condition = (
+      length(distinct([for panel in jsondecode(kubernetes_config_map_v1.component["grafana"].data["dashboard.json"]).panels : panel.id])) == length(jsondecode(kubernetes_config_map_v1.component["grafana"].data["dashboard.json"]).panels) &&
+      contains(
+        flatten([for panel in jsondecode(kubernetes_config_map_v1.component["grafana"].data["dashboard.json"]).panels : [for target in try(panel.targets, []) : target.expr]]),
+        "min(max_over_time(up{job=\"qatu-backend\"}[1m]))"
+      ) &&
+      contains(
+        flatten([for panel in jsondecode(kubernetes_config_map_v1.component["grafana"].data["dashboard.json"]).panels : [for target in try(panel.targets, []) : target.expr]]),
+        "count(up{job=\"qatu-backend\"} == 1)"
+      ) &&
+      contains(
+        flatten([for panel in jsondecode(kubernetes_config_map_v1.component["grafana"].data["dashboard.json"]).panels : [for target in try(panel.targets, []) : target.expr]]),
+        "sum by (status_code) (rate(http_requests_total{job=\"qatu-backend\",route=\"/api/purchases\",method=\"POST\"}[$__rate_interval]))"
+      )
+    )
+    error_message = "The dashboard needs unique panel ids, a per-pod aware availability panel, the pod count and the purchase rate."
+  }
+
+  assert {
     condition = alltrue([
       for panel in jsondecode(kubernetes_config_map_v1.component["grafana"].data["dashboard.json"]).panels :
       contains(
@@ -88,6 +118,8 @@ run "custom_backend_target" {
   assert {
     condition = (
       output.backend_metrics_target == "http://custom.qatu-local.svc.cluster.local:8080/metrics" &&
+      yamldecode(kubernetes_config_map_v1.component["prometheus"].data["prometheus.yaml"]).scrape_configs[0].dns_sd_configs[0].names == ["custom.qatu-local.svc.cluster.local"] &&
+      yamldecode(kubernetes_config_map_v1.component["prometheus"].data["prometheus.yaml"]).scrape_configs[0].dns_sd_configs[0].port == 8080 &&
       kubernetes_config_map_v1.frontend_otlp.metadata[0].namespace == "qatu-local" &&
       kubernetes_role_v1.alloy.metadata[0].namespace == "qatu-local"
     )

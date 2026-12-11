@@ -12,8 +12,11 @@ rule_files: ["/etc/qatu/alerts.yaml"]
 scrape_configs:
   - job_name: qatu-backend
     metrics_path: /metrics
-    static_configs:
-      - targets: [${jsonencode(backend_target)}]
+    dns_sd_configs:
+      - names: [${jsonencode(backend_host)}]
+        type: A
+        port: ${backend_port}
+        refresh_interval: 15s
   - job_name: prometheus
     static_configs:
       - targets: ["localhost:9090"]

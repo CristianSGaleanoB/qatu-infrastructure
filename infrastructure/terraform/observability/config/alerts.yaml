@@ -2,7 +2,7 @@ groups:
   - name: qatu-backend
     rules:
       - alert: QatuBackendMetricsUnavailable
-        expr: up{job="qatu-backend"} == 0
+        expr: up{job="qatu-backend"} == 0 or absent(up{job="qatu-backend"})
         for: 1m
         labels:
           severity: warning

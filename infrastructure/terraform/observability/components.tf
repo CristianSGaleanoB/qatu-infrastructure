@@ -7,7 +7,14 @@ locals {
   dns_suffix     = "${local.namespace}.svc.cluster.local"
   otlp_endpoint  = "http://otel-collector.${local.dns_suffix}:4318"
   backend_target = coalesce(var.backend_metrics_address, "backend-metrics.${var.qatu_namespace}.svc.cluster.local:9464")
+  # The variable validation guarantees host:port. Prometheus resolves the host
+  # through DNS, so a headless Service gives one target per backend pod.
+  backend_host = regex("^(.+):[0-9]+$", local.backend_target)[0]
+  backend_port = tonumber(regex("^.+:([0-9]+)$", local.backend_target)[0])
 
+  # The memory limit also counts the cached pages of the executable. Below the size
+  # of a large binary (Grafana and its plugins, Alloy, the Collector) the kernel
+  # evicts and reads them again without end, which saturates a slow disk.
   components = {
     prometheus = {
       image     = "prom/prometheus:v3.15.1"
@@ -17,7 +24,7 @@ locals {
       ready     = "/-/ready"
       memory    = "512Mi"
       config = {
-        "prometheus.yaml" = templatefile("${local.config_dir}/prometheus.yaml.tftpl", { backend_target = local.backend_target })
+        "prometheus.yaml" = templatefile("${local.config_dir}/prometheus.yaml.tftpl", { backend_host = local.backend_host, backend_port = local.backend_port })
         "alerts.yaml"     = file("${local.config_dir}/alerts.yaml")
       }
     }
@@ -43,7 +50,7 @@ locals {
       http_port = 3000
       storage   = "/var/lib/grafana"
       ready     = "/api/health"
-      memory    = "512Mi"
+      memory    = "1536Mi"
       mounts = {
         "datasources.yaml" = "/etc/grafana/provisioning/datasources/qatu.yaml"
         "dashboards.yaml"  = "/etc/grafana/provisioning/dashboards/qatu.yaml"
@@ -81,7 +88,7 @@ locals {
       probe   = 12345
       ready   = "/-/ready"
       storage = "/data"
-      memory  = "256Mi"
+      memory  = "512Mi"
       config = {
         "config.alloy" = templatefile("${local.config_dir}/config.alloy.tftpl", { qatu_namespace = var.qatu_namespace })
       }
@@ -102,7 +109,7 @@ locals {
       otlp_port = 4318
       probe     = 13133
       ready     = "/"
-      memory    = "256Mi"
+      memory    = "512Mi"
       config    = { "otel-collector.yaml" = file("${local.config_dir}/otel-collector.yaml") }
     }
   }
