@@ -8,12 +8,19 @@ usage() {
 Usage: qatu-local.sh <command>
   up            create the cluster, deploy Qatu with Terraform and verify it
   test          run the load test and record how the HPAs scale
+  checkout-test run the purchase load test (seed, tokens, load, integrity check, rates)
+  checkout-clean  delete the data seeded by checkout-test
   kubectl ...   run kubectl against the local cluster
   down          delete the cluster, its data and its Terraform state
 
 Optional variables for "up":
   BACKEND_IMAGE_TAG, FRONTEND_IMAGE_TAG   image tags to deploy (default: the Activity 7 release)
   FIREBASE_ADMIN_JSON                     service account file, needed only to log in
+
+Variables for "checkout-test":
+  FIREBASE_WEB_API_KEY                    required: public Firebase web API key (VITE_FIREBASE_API_KEY)
+  PEAK_VISITORS, PEAK_BUYERS              virtual users at the peak (default 60 and 30)
+  BUYERS, FLASH_STOCK                     seeded buyers and flash-sale stock (default 50 and 200)
 USAGE
   exit 2
 }
@@ -83,9 +90,34 @@ load_test() {
   echo "Results in infrastructure/load-tests/results"
 }
 
+# The purchase test needs real logins, so it also forwards its variables. -e NAME
+# copies the value from this shell without printing it.
+checkout_env=(-e FIREBASE_WEB_API_KEY -e PEAK_VISITORS -e PEAK_BUYERS -e BUYERS -e FLASH_STOCK)
+
+checkout_test() {
+  require_cluster
+  [ -n "${FIREBASE_WEB_API_KEY:-}" ] || {
+    echo "Set FIREBASE_WEB_API_KEY to the public Firebase web API key (VITE_FIREBASE_API_KEY of the frontend)." >&2
+    exit 1
+  }
+  # shellcheck disable=SC2016 # expanded inside the container
+  docker run --rm -i --network "container:$name" -v "$name:/state" -v "$repo:/repo" "${checkout_env[@]}" "$tools" \
+    bash -c 'NAMESPACE=$(jq -r .namespace.value /state/outputs.json) bash infrastructure/load-tests/checkout.sh "$(jq -r .frontend_url.value /state/outputs.json)" infrastructure/load-tests/results/checkout'
+}
+
+checkout_clean() {
+  require_cluster
+  # shellcheck disable=SC2016 # expanded inside the container
+  run_tools bash -c 'ns=$(jq -r .namespace.value /state/outputs.json)
+    kubectl -n "$ns" exec -i deploy/db -- sh -c "psql -v ON_ERROR_STOP=1 -q -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\"" < infrastructure/load-tests/cleanup.sql'
+  echo "Seeded checkout data deleted."
+}
+
 case "${1:-}" in
   up) up ;;
   test) load_test ;;
+  checkout-test) checkout_test ;;
+  checkout-clean) checkout_clean ;;
   kubectl) require_cluster; run_tools "$@" ;;
   down)
     docker rm -f "$name" >/dev/null 2>&1 || true
