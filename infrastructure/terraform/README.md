@@ -10,14 +10,16 @@ cluster is changed only through the infrastructure pipeline.
 | File | Content |
 | --- | --- |
 | `versions.tf` | Terraform and provider versions, `kubernetes` provider, GitLab HTTP state backend |
-| `variables.tf` | Images and tags, NodePorts, replicas, storage, database and secrets |
+| `variables.tf` | Images and tags, NodePorts, autoscaling limits, storage, database and secrets |
 | `main.tf` | Namespace, registry pull secret, generated DB password, Firebase Admin secret |
 | `database.tf` | PostgreSQL Deployment, PVC, ClusterIP Service and SQL init ConfigMap |
 | `mosquitto.tf` | MQTT broker (internal ClusterIP) |
 | `backend.tf` | Backend Deployment (init container waits for the DB), uploads PVC, NodePort Service |
 | `frontend.tf` | Frontend Deployment, nginx proxy ConfigMap (`/api`, `/uploads`), NodePort Service |
-| `outputs.tf` | Node IP, endpoints, deployed images, Service exposure |
+| `autoscaling.tf` | One `autoscaling/v2` HPA for the backend and one for the frontend |
+| `outputs.tf` | Node IP, endpoints, deployed images, Service exposure, autoscaling limits |
 | `scripts/verify.sh` | Post-deploy checks used by the `verify` stage |
+| `tests/` | Cluster-free `terraform test` checks with mocked providers |
 | `sql/` | Database init scripts copied from the backend repository |
 
 All resources use native `kubernetes_*_v1` resources and carry the label
@@ -41,14 +43,45 @@ check -> build -> test -> publish -> plan  ==trigger==>  check -> plan -> deploy
    the same images. It plans again only because the registry pull secret must
    carry its own short-lived job token.
 5. `verify:deployment` checks rollouts, pods `Running`/`Ready`, image tags,
-   Service types and HTTP 200 on the NodePorts.
+   Service types, HTTP 200 on the NodePorts, and that each HPA reads CPU metrics
+   with the planned limits.
+
+## Autoscaling
+
+| Service | Replicas | CPU request | Target |
+| --- | --- | --- | --- |
+| `backend` | 1 to 5 | 100m | 60% of the request |
+| `frontend` | 1 to 4 | 50m | 60% of the request |
+
+- The limits come from the `autoscaling` variable. The Deployments do not set
+  `replicas`, so the HPA owns the replica count.
+- Scale-up adds up to two pods every 15 seconds. Scale-down waits for 60 seconds
+  below the target and then removes one pod every 15 seconds.
+- The cluster must serve the `metrics.k8s.io` API. On MicroK8s enable it once with
+  `microk8s enable metrics-server`.
+- The backend pods share the ReadWriteOnce uploads volume, which works on a single
+  node. A multi-node cluster needs a ReadWriteMany volume before scaling, and a
+  long-lived read-only registry credential: the job token in the pull secret
+  expires, so a node without the cached image could not start new pods.
+- PostgreSQL and Mosquitto are stateful and stay at one replica.
+
+Run the load test from a host that reaches the NodePort, with `k6`, `kubectl` and
+`jq`. It writes the HPA samples, the k6 summary and the HPA events:
+
+```bash
+bash infrastructure/load-tests/run.sh http://<node-ip>:30080 results
+```
 
 ## Runner and variables
 
 The cluster API is not reachable from GitLab.com shared runners, so `plan`,
 `deploy` and `verify` run on a project runner installed on the MicroK8s host
 (shell executor, tag `microk8s`, kubeconfig in `~gitlab-runner/.kube/config`).
-The `check` jobs run on shared runners.
+The `check` jobs run on the project Docker runner.
+
+To deploy to another cluster, start the pipeline with its runner tag in
+`CLUSTER_RUNNER_TAG` and a new state name in `TF_STATE_NAME`. Two clusters must
+never share a state.
 
 | Input | Source | Use |
 | --- | --- | --- |

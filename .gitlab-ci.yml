@@ -24,6 +24,9 @@ stages:
 
 variables:
   TF_ROOT: infrastructure/terraform
+  # Target cluster: its runner tag and its own Terraform state. Override both
+  # when starting a pipeline to deploy to another cluster; never mix them.
+  CLUSTER_RUNNER_TAG: microk8s
   TF_STATE_NAME: microk8s
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
@@ -52,7 +55,7 @@ variables:
 
 .cluster-job:
   tags:
-    - microk8s
+    - $CLUSTER_RUNNER_TAG
   before_script:
     - export TF_HTTP_PASSWORD="$CI_JOB_TOKEN"
     - export TF_VAR_registry_username="gitlab-ci-token"
@@ -71,6 +74,7 @@ check:terraform:
     - terraform fmt -check -recursive -diff
     - terraform init -backend=false -no-color
     - terraform validate -no-color
+    - terraform test -no-color
 
 check:tflint:
   stage: check
@@ -84,7 +88,7 @@ check:shellcheck:
   stage: check
   image: koalaman/shellcheck-alpine:v0.10.0
   script:
-    - shellcheck "$TF_ROOT/scripts/verify.sh" infrastructure/k8s/deploy-local.sh "$TF_ROOT/observability/scripts/verify.sh"
+    - shellcheck "$TF_ROOT/scripts/verify.sh" infrastructure/k8s/deploy-local.sh "$TF_ROOT/observability/scripts/verify.sh" infrastructure/load-tests/run.sh
 
 check:observability-terraform:
   stage: check
@@ -214,9 +218,9 @@ deploy:terraform:
     reports:
       dotenv: deploy.env
   environment:
-    name: microk8s
+    name: $TF_STATE_NAME
     url: $FRONTEND_URL
-  resource_group: microk8s
+  resource_group: $TF_STATE_NAME
   rules:
     - if: '$OBSERVABILITY_LAB == "true"'
       when: never
@@ -228,7 +232,7 @@ deploy:terraform:
 verify:deployment:
   stage: verify
   tags:
-    - microk8s
+    - $CLUSTER_RUNNER_TAG
   needs:
     - deploy:terraform
   script:

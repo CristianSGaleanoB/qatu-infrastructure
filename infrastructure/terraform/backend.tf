@@ -45,7 +45,7 @@ resource "kubernetes_deployment_v1" "backend" {
   }
 
   spec {
-    replicas = var.backend_replicas
+    # No `replicas`: the HPA in autoscaling.tf owns the replica count.
 
     # ReadWriteOnce uploads volume: the old pod must stop before the new one starts.
     strategy {
@@ -143,7 +143,7 @@ resource "kubernetes_deployment_v1" "backend" {
           }
 
           resources {
-            requests = { cpu = "50m", memory = "128Mi" }
+            requests = { cpu = "100m", memory = "128Mi" }
             limits   = { memory = "512Mi" }
           }
 

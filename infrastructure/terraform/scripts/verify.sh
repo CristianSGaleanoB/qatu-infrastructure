@@ -2,7 +2,8 @@
 # Post-deploy verification for the Qatu namespace.
 # Reads the Terraform outputs and checks that every Deployment is available,
 # every pod is Running and Ready, the images match the planned tags, the
-# Services have the expected exposure, and the endpoints answer HTTP 200.
+# Services have the expected exposure, the endpoints answer HTTP 200, and each
+# HPA reads CPU metrics with the planned limits.
 set -euo pipefail
 
 outputs_file=${1:-outputs.json}
@@ -35,14 +36,22 @@ done
 
 section "3. Pods Running and Ready"
 kubectl -n "$ns" get pods -o wide
+# An HPA may be adding or removing pods right now: ignore the ones being deleted
+# and give the new ones time to become Ready.
+pod_states() {
+  kubectl -n "$ns" get pods --field-selector=status.phase!=Succeeded -o json | jq -r '.items[] |
+    select(.metadata.deletionTimestamp == null) |
+    "\(.metadata.name) \(.status.phase) \(.status.containerStatuses[0].ready // false)"'
+}
+deadline=$((SECONDS + 120))
+while pod_states | grep -qv ' Running true$' && [ "$SECONDS" -lt "$deadline" ]; do sleep 5; done
 while read -r pod phase ready; do
   if [ "$phase" = "Running" ] && [ "$ready" = "true" ]; then
     pass "$pod is $phase and Ready"
   else
     fail "$pod phase=$phase ready=$ready"
   fi
-done < <(kubectl -n "$ns" get pods --field-selector=status.phase!=Succeeded \
-  -o jsonpath='{range .items[*]}{.metadata.name} {.status.phase} {.status.containerStatuses[0].ready}{"\n"}{end}')
+done < <(pod_states)
 
 section "4. Deployed images match the plan"
 for pair in "backend:$backend_image" "frontend:$frontend_image"; do
@@ -69,6 +78,21 @@ echo
 echo "Backend response:"
 curl -s --max-time 10 "$backend_url/"
 echo
+
+section "7. Horizontal autoscaling"
+for svc in $(jq -r '.autoscaling.value | keys[]' "$outputs_file"); do
+  # A new HPA needs a few metric samples before it reports ScalingActive.
+  if kubectl -n "$ns" wait --for=condition=ScalingActive "hpa/$svc" --timeout=180s; then
+    pass "hpa/$svc reads CPU metrics"
+  else
+    fail "hpa/$svc has no CPU metrics (is metrics-server available?)"
+  fi
+  expected=$(jq -r --arg s "$svc" '.autoscaling.value[$s] | "\(.min_replicas)-\(.max_replicas) at \(.cpu_utilization)%"' "$outputs_file")
+  actual=$(kubectl -n "$ns" get hpa "$svc" -o json |
+    jq -r '.spec | "\(.minReplicas)-\(.maxReplicas) at \(.metrics[0].resource.target.averageUtilization)%"')
+  if [ "$actual" = "$expected" ]; then pass "hpa/$svc scales $actual"; else fail "hpa/$svc scales $actual, expected $expected"; fi
+done
+kubectl -n "$ns" get hpa
 
 section "Result"
 if [ "$failures" -gt 0 ]; then

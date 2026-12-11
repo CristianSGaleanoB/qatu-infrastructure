@@ -118,16 +118,28 @@ variable "frontend_node_port" {
   }
 }
 
-variable "backend_replicas" {
-  description = "Backend replicas. The uploads volume is ReadWriteOnce, so keep it at 1."
-  type        = number
-  default     = 1
-}
+variable "autoscaling" {
+  description = <<-EOT
+    HPA limits and average CPU target (percent of the CPU request) per service.
+    The backend pods share the ReadWriteOnce uploads volume, which works while
+    they run on one node; a multi-node cluster needs a ReadWriteMany volume.
+  EOT
+  type = object({
+    backend  = object({ min_replicas = number, max_replicas = number, cpu_utilization = number })
+    frontend = object({ min_replicas = number, max_replicas = number, cpu_utilization = number })
+  })
+  default = {
+    backend  = { min_replicas = 1, max_replicas = 5, cpu_utilization = 60 }
+    frontend = { min_replicas = 1, max_replicas = 4, cpu_utilization = 60 }
+  }
 
-variable "frontend_replicas" {
-  description = "Frontend replicas."
-  type        = number
-  default     = 1
+  validation {
+    condition = alltrue([
+      for limits in values(var.autoscaling) :
+      limits.min_replicas >= 1 && limits.max_replicas >= limits.min_replicas && limits.cpu_utilization > 0
+    ])
+    error_message = "Each service needs min_replicas >= 1, max_replicas >= min_replicas and a positive cpu_utilization."
+  }
 }
 
 variable "postgres_storage" {
