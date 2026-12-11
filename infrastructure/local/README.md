@@ -53,7 +53,7 @@ bash infrastructure/local/qatu-local.sh kubectl -n qatu get hpa,pods
 
 | Variable for `up` | Use |
 | --- | --- |
-| `BACKEND_IMAGE_TAG`, `FRONTEND_IMAGE_TAG` | Image tags to deploy. Default: `latest`. An image with that tag already in Docker is used as is |
+| `BACKEND_IMAGE_TAG`, `FRONTEND_IMAGE_TAG` | Image tags to deploy. Default: `actividad-7-entrega`, the images of this release. An image with that tag already in Docker is used as is |
 | `FIREBASE_ADMIN_JSON` | Path of the Firebase service account. Without it the catalogue works, but login does not |
 
 ## If something fails
