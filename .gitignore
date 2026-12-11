@@ -30,3 +30,6 @@ outputs.json
 *.tfvars
 !*.tfvars.example
 current-outputs.json
+
+# Local load test results.
+/infrastructure/load-tests/results/
