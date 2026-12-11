@@ -12,7 +12,7 @@ Usage: qatu-local.sh <command>
   down          delete the cluster, its data and its Terraform state
 
 Optional variables for "up":
-  BACKEND_IMAGE_TAG, FRONTEND_IMAGE_TAG   image tags to deploy (default: latest)
+  BACKEND_IMAGE_TAG, FRONTEND_IMAGE_TAG   image tags to deploy (default: the Activity 7 release)
   FIREBASE_ADMIN_JSON                     service account file, needed only to log in
 USAGE
   exit 2
@@ -22,6 +22,7 @@ USAGE
 export MSYS_NO_PATHCONV=1
 name=qatu-local
 tools=qatu-local-tools
+release=actividad-7-entrega
 registry=registry.gitlab.com/jala-university1/cohort-3/es.cssa-366.ga.t2.26.m3/sb/falco
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 repo=$(pwd -W 2>/dev/null || pwd)
@@ -47,8 +48,8 @@ load_image() {
 }
 
 up() {
-  export TF_VAR_backend_image_tag=${BACKEND_IMAGE_TAG:-latest}
-  export TF_VAR_frontend_image_tag=${FRONTEND_IMAGE_TAG:-latest}
+  export TF_VAR_backend_image_tag=${BACKEND_IMAGE_TAG:-$release}
+  export TF_VAR_frontend_image_tag=${FRONTEND_IMAGE_TAG:-$release}
 
   docker build -q -t "$tools" "$repo/infrastructure/local" >/dev/null
   if docker inspect "$name" >/dev/null 2>&1; then
