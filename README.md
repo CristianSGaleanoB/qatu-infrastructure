@@ -13,6 +13,10 @@ The shared compose configuration exposes Nginx, Mosquitto on TCP 1883/WebSocket 
 To run Qatu with autoscaling on your machine and load test it, see
 [Qatu on a local cluster](infrastructure/local/README.md).
 
+For a step-by-step explanation of the autoscaling lab, and how to run it from
+scratch locally or with your own GitLab runner, see the
+[Lab 7 guide (Spanish)](docs/lab-07-autoescalado.md).
+
 For the Week 6 metrics, logs, traces and simulated alert lab, see
 [Run Qatu observability on an isolated local cluster](infrastructure/terraform/observability/README.md).
 This lab is separate from the shared Qatu Terraform state and runner.
