@@ -2,7 +2,7 @@
 #
 #   check  -> syntax, format and lint of Terraform, Ansible, Compose and Nginx
 #   plan   -> terraform plan with the image tags received from the app pipelines
-#   deploy -> terraform apply with the planned image tags (manual approval on main)
+#   deploy -> terraform apply with the planned image tags (automatic on main)
 #   verify -> rollout, pod, service and HTTP checks against the cluster
 #
 # The plan, deploy and verify jobs run on the project runner installed on the
@@ -88,7 +88,7 @@ check:shellcheck:
   stage: check
   image: koalaman/shellcheck-alpine:v0.10.0
   script:
-    - shellcheck "$TF_ROOT/scripts/verify.sh" infrastructure/k8s/deploy-local.sh "$TF_ROOT/observability/scripts/verify.sh" infrastructure/load-tests/run.sh
+    - shellcheck "$TF_ROOT/scripts/verify.sh" infrastructure/k8s/deploy-local.sh "$TF_ROOT/observability/scripts/verify.sh" infrastructure/load-tests/run.sh infrastructure/local/qatu-local.sh infrastructure/local/apply.sh
 
 check:observability-terraform:
   stage: check
@@ -225,7 +225,6 @@ deploy:terraform:
     - if: '$OBSERVABILITY_LAB == "true"'
       when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      when: manual
 
 # --- verify -----------------------------------------------------------------
 

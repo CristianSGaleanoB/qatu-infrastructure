@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Qatu with autoscaling on a disposable local Kubernetes cluster (k3s in Docker).
+# Only needs Docker and Bash. See README.md in this directory.
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: qatu-local.sh <command>
+  up            create the cluster, deploy Qatu with Terraform and verify it
+  test          run the load test and record how the HPAs scale
+  kubectl ...   run kubectl against the local cluster
+  down          delete the cluster, its data and its Terraform state
+
+Optional variables for "up":
+  BACKEND_IMAGE_TAG, FRONTEND_IMAGE_TAG   image tags to deploy (default: latest)
+  FIREBASE_ADMIN_JSON                     service account file, needed only to log in
+USAGE
+  exit 2
+}
+
+# Git Bash on Windows rewrites container paths unless this is set.
+export MSYS_NO_PATHCONV=1
+name=qatu-local
+tools=qatu-local-tools
+registry=registry.gitlab.com/jala-university1/cohort-3/es.cssa-366.ga.t2.26.m3/sb/falco
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+repo=$(pwd -W 2>/dev/null || pwd)
+
+# Shares the network of the node, so it reaches the API and the NodePorts.
+run_tools() {
+  docker run --rm -i --network "container:$name" -v "$name:/state" -v "$repo:/repo" "$tools" "$@"
+}
+
+require_cluster() {
+  [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = "true" ] || {
+    echo "The local cluster is not running. Start it with: qatu-local.sh up" >&2
+    exit 1
+  }
+}
+
+load_image() {
+  docker image inspect "$1" >/dev/null 2>&1 || docker pull "$1" || {
+    echo "Cannot pull $1. Run 'docker login registry.gitlab.com' with a token that has read_registry." >&2
+    exit 1
+  }
+  docker save "$1" | docker exec -i "$name" ctr images import - >/dev/null
+}
+
+up() {
+  export TF_VAR_backend_image_tag=${BACKEND_IMAGE_TAG:-latest}
+  export TF_VAR_frontend_image_tag=${FRONTEND_IMAGE_TAG:-latest}
+
+  docker build -q -t "$tools" "$repo/infrastructure/local" >/dev/null
+  if docker inspect "$name" >/dev/null 2>&1; then
+    docker start "$name" >/dev/null
+  else
+    # k3s already includes metrics-server and a storage class.
+    docker run -d --name "$name" --hostname "$name" --privileged --tmpfs /run --tmpfs /var/run \
+      -v "$name:/state" -e K3S_KUBECONFIG_OUTPUT=/state/kubeconfig \
+      -p 127.0.0.1:30080:30080 -p 127.0.0.1:30300:30300 \
+      rancher/k3s:v1.32.13-k3s1 server --data-dir /state/k3s --disable traefik >/dev/null
+  fi
+  echo "Waiting for the cluster..."
+  run_tools timeout 240 bash -c "until kubectl wait --for=condition=Ready node/$name --timeout=10s >/dev/null 2>&1; do sleep 3; done"
+
+  load_image "$registry/backend:$TF_VAR_backend_image_tag"
+  load_image "$registry/frontend:$TF_VAR_frontend_image_tag"
+  if [ -n "${FIREBASE_ADMIN_JSON:-}" ]; then
+    run_tools sh -c 'umask 077; cat > /state/firebase-admin.json' < "$FIREBASE_ADMIN_JSON"
+  fi
+
+  docker run --rm --network "container:$name" -v "$name:/state" -v "$repo:/repo:ro" \
+    -e TF_VAR_backend_image_tag -e TF_VAR_frontend_image_tag "$tools" bash infrastructure/local/apply.sh
+  run_tools bash infrastructure/terraform/scripts/verify.sh /state/outputs.json
+  echo "Open http://localhost:30080"
+}
+
+load_test() {
+  require_cluster
+  # shellcheck disable=SC2016 # expanded inside the container
+  run_tools bash -c 'bash infrastructure/load-tests/run.sh "$(jq -r .frontend_url.value /state/outputs.json)" infrastructure/load-tests/results'
+  echo "Results in infrastructure/load-tests/results"
+}
+
+case "${1:-}" in
+  up) up ;;
+  test) load_test ;;
+  kubectl) require_cluster; run_tools "$@" ;;
+  down)
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker volume rm "$name" >/dev/null 2>&1 || true
+    echo "Local cluster deleted."
+    ;;
+  *) usage ;;
+esac

@@ -29,7 +29,7 @@ All resources use native `kubernetes_*_v1` resources and carry the label
 
 ```
 backend / frontend repo (main)                     infrastructure repo
-check -> build -> test -> publish -> plan  ==trigger==>  check -> plan -> deploy (manual) -> verify
+check -> build -> test -> publish -> plan  ==trigger==>  check -> plan -> deploy -> verify
                          (registry: :<sha>)   IMAGE_TAG          terraform plan   terraform apply
 ```
 
@@ -38,7 +38,7 @@ check -> build -> test -> publish -> plan  ==trigger==>  check -> plan -> deploy
    `FRONTEND_IMAGE_TAG`. The tag that was not sent keeps its deployed value,
    read from the Terraform outputs in the remote state.
 3. `plan:terraform` runs `terraform plan` and keeps the readable plan (`plan.txt`) and the resolved tags as artifacts.
-4. `deploy:terraform` (manual approval, `main` only) receives the tags resolved by
+4. `deploy:terraform` (automatic, `main` only) receives the tags resolved by
    the plan job through a dotenv artifact and applies them, so CI and CD deploy
    the same images. It plans again only because the registry pull secret must
    carry its own short-lived job token.
@@ -65,8 +65,12 @@ check -> build -> test -> publish -> plan  ==trigger==>  check -> plan -> deploy
   expires, so a node without the cached image could not start new pods.
 - PostgreSQL and Mosquitto are stateful and stay at one replica.
 
-Run the load test from a host that reaches the NodePort, with `k6`, `kubectl` and
-`jq`. It writes the HPA samples, the k6 summary and the HPA events:
+To try autoscaling on any machine with Docker, use the
+[local environment](../local/README.md).
+
+On another cluster, run the load test from a host that reaches the NodePort, with
+`k6`, `kubectl` and `jq`. It writes the HPA samples, the k6 summary and the HPA
+events:
 
 ```bash
 bash infrastructure/load-tests/run.sh http://<node-ip>:30080 results
@@ -107,7 +111,7 @@ node_ip              = "<node-ip>"
 services             = { backend = { type = "NodePort", ... }, db = { type = "ClusterIP", ... } }
 ```
 
-## Local run (troubleshooting only)
+## Static checks
 
 ```bash
 cd infrastructure/terraform
@@ -115,5 +119,5 @@ terraform init -backend=false   # syntax and provider checks
 terraform validate
 ```
 
-Changes to the cluster must go through the pipeline so the state, the plan and
+Changes to the team cluster must go through the pipeline so the state, the plan and
 the deployed tags stay consistent.
