@@ -11,7 +11,7 @@ cluster or the shared GitLab state.
 - Bash. On Windows, use Git Bash.
 - Access to the project registry: `docker login registry.gitlab.com` with a
   personal access token that has the `read_registry` scope.
-- Ports 30080 and 30300 free.
+- Ports 30080 and 30300 free. Only `observability` also needs 3000, 9090 and 9093.
 - Only for the purchase test (`checkout-test`): a real Firebase service account
   passed to `up` with `FIREBASE_ADMIN_JSON`, and the public Firebase web API key
   of the same project (`VITE_FIREBASE_API_KEY` of the frontend) in
@@ -88,6 +88,48 @@ What `checkout-test` does, through `infrastructure/load-tests/checkout.sh`:
 The seeded data stays after the test so it can be inspected; `checkout-clean`
 removes it, and only it.
 
+## Observability
+
+`observability` adds the stack of
+[`infrastructure/terraform/observability`](../terraform/observability/README.md)
+(Prometheus, Grafana, Loki, Tempo, Alloy, the OpenTelemetry Collector and
+Alertmanager) to a running cluster and makes Qatu send its metrics, logs and
+traces to it:
+
+```bash
+bash infrastructure/local/qatu-local.sh observability   # about 5 minutes the first time
+```
+
+1. It needs a running cluster with Qatu deployed by `up`.
+2. It applies the observability root with its own state in `/state/observability`
+   (never the GitLab state) and a private copy of the cluster kubeconfig. The
+   node pulls the component images from the Internet.
+3. It applies the Qatu root again with `observability = { enabled = true }`,
+   keeping the image tags that are deployed. The backend gets its metrics port,
+   the headless Service `backend-metrics` gives Prometheus one target per pod,
+   so the pods the HPA adds appear on their own, and the frontend serves the
+   tracing flag and proxies the browser traces. The setting is kept in
+   `/state/settings.env`, so a later `up` keeps it. The backend image must
+   include the metrics and tracing support (use `BACKEND_IMAGE_TAG` and
+   `FRONTEND_IMAGE_TAG` with `up` for a release that has it).
+4. It runs the `scripts/verify.sh` of the observability root: component
+   rollouts, a backend target that is up, the dashboard and its queries.
+5. It starts the container `qatu-local-forward`, which keeps
+   `kubectl port-forward` running for each service, restarts it when a pod is
+   replaced and publishes the ports on `127.0.0.1`, and prints the addresses:
+
+| Service | Address |
+| --- | --- |
+| Grafana, dashboard "Qatu - Observability" | <http://127.0.0.1:3000/d/qatu-overview> |
+| Prometheus | <http://127.0.0.1:9090> |
+| Alertmanager | <http://127.0.0.1:9093> |
+
+Run `checkout-test` afterwards and watch the dashboard: the panel `Pods del
+backend con métricas` follows the HPA and `Compras por segundo por estado HTTP`
+shows the purchases. Run `observability` again to restart the forwards, for
+example after restarting the Docker container of the cluster. `down` deletes
+`qatu-local-forward` together with the cluster.
+
 ## Results
 
 `infrastructure/load-tests/results` contains:
@@ -136,4 +178,5 @@ directly. It reads `NAMESPACE` (default `qatu`) and uses the current kubeconfig.
   `FIREBASE_WEB_API_KEY` belongs to another Firebase project.
 - `invalid option name` or `\r` errors on Windows: the clone has Windows line
   endings. Clone the repository again; `.gitattributes` prevents it.
-- `port is already allocated`: stop the process that uses 30080 or 30300.
+- `port is already allocated`: stop the process that uses 30080 or 30300 (for
+  `observability`: 3000, 9090 or 9093) and run the command again.
