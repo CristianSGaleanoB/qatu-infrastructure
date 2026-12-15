@@ -50,6 +50,15 @@ kubeconfig, or a tunnel to make a remote API appear local.
    ConfigMap. Re-run the overlay deployment after editing the Nginx routes so
    the frontend reloads them.
 
+Prometheus finds the backend with `dns_sd_configs` (type `A`) on the host and
+port of `backend_metrics_address`, refreshed every 15 seconds. A headless
+Service, such as the `backend-metrics` Service of the Qatu Terraform root with
+`observability = { enabled = true }`, returns one address per ready pod, so every
+pod the HPA adds is scraped and the `instance` label is the pod address; a
+ClusterIP Service still gives one target. When no backend pod exists there is no
+`up` series at all, so `QatuBackendMetricsUnavailable` also uses
+`absent(up{job="qatu-backend"})` and fires in that case too.
+
 ## Verify and capture
 
 After applying the app overlay, run `bash scripts/verify.sh` from this directory

@@ -2,6 +2,9 @@
 # Runs the k6 load and samples both HPAs until they return to the minimum.
 # Fails if a service never scaled above its minimum.
 # Usage: run.sh <frontend-url> [results-dir]   (needs k6, kubectl and jq)
+# LOAD_SCRIPT selects another k6 script (default: hpa.js next to this file). The
+# script reads its extra settings from exported environment variables, which k6
+# exposes as __ENV.
 set -euo pipefail
 
 base_url=${1:?Usage: run.sh <frontend-url> [results-dir]}
@@ -35,7 +38,7 @@ save_events() {
     --sort-by=.lastTimestamp > "$results/events.txt"
 }
 
-k6 run --quiet --no-color -e BASE_URL="$base_url" "$here/hpa.js" > "$results/k6.txt" 2>&1 &
+k6 run --quiet --no-color -e BASE_URL="$base_url" "${LOAD_SCRIPT:-$here/hpa.js}" > "$results/k6.txt" 2>&1 &
 load_pid=$!
 trap 'kill "$load_pid" 2>/dev/null || true' EXIT
 

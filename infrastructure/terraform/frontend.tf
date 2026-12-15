@@ -10,6 +10,13 @@ resource "kubernetes_config_map_v1" "frontend_proxy" {
   # backend are reused: one per request exhausts the pod's ports under load and
   # nginx answers 502. They are recycled every 100 requests to reach the pods the
   # HPA adds, and expire before the 5 s idle timeout of the Node.js server.
+  #
+  # With observability enabled the browser also gets its tracing flag and a
+  # same-origin route to the collector (same limits as
+  # observability/config/frontend-otlp.conf.tftpl). The collector is resolved
+  # through the cluster DNS for every request, so nginx starts, and the shop
+  # works, before the observability stack exists. The directive sits right
+  # after a closing brace so the disabled output stays byte-identical.
   data = {
     "default.conf" = <<-EOT
       upstream backend {
@@ -32,7 +39,25 @@ resource "kubernetes_config_map_v1" "frontend_proxy" {
         }
         location /uploads/ {
           proxy_pass http://backend;
+        }%{if var.observability.enabled}
+        resolver kube-dns.kube-system.svc.cluster.local valid=10s ipv6=off;
+        location = /qatu-observability-config.json {
+          default_type application/json;
+          add_header Cache-Control "no-store" always;
+          return 200 '{"tracingEnabled":true}';
         }
+        location = /otel/v1/traces {
+          if ($request_method != POST) { return 405; }
+          client_max_body_size 512k;
+          access_log off;
+          proxy_connect_timeout 3s;
+          proxy_read_timeout 10s;
+          proxy_set_header Authorization "";
+          proxy_set_header Cookie "";
+          proxy_ssl_server_name on;
+          set $otlp "${var.observability.otlp_endpoint}";
+          proxy_pass $otlp/v1/traces;
+        }%{endif}
         location / { try_files $uri $uri/ /index.html; }
       }
     EOT

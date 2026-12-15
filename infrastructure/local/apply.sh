@@ -24,6 +24,29 @@ export TF_VAR_firebase_admin_json
 
 # The images are already loaded in the node, so the pull secret is never used.
 export TF_VAR_registry_username=local TF_VAR_registry_password=unused
+
+# Without tags in the environment (qatu-local.sh observability) keep the ones
+# that the last apply deployed.
+for app in backend frontend; do
+  var="TF_VAR_${app}_image_tag"
+  if [ -z "${!var:-}" ]; then
+    tag=$(jq -er ".${app}_image_tag.value" /state/outputs.json) || {
+      echo "No ${app} image tag: run qatu-local.sh up first." >&2
+      exit 1
+    }
+    export "$var=$tag"
+  fi
+done
+
+# Settings that outlive one command: qatu-local.sh observability turns the
+# telemetry of the application on, and a later "up" must not turn it off.
+if [ -f /state/settings.env ]; then
+  # shellcheck source=/dev/null
+  . /state/settings.env
+fi
+if [ "${QATU_OBSERVABILITY:-}" = true ]; then
+  export TF_VAR_observability='{ enabled = true }'
+fi
 terraform init -no-color >/dev/null
 terraform apply -auto-approve -no-color
 terraform output -json > /state/outputs.json

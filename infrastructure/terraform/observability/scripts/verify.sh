@@ -16,11 +16,22 @@ done
 
 # Service proxy requests keep the checks inside the lab; no exposed endpoints.
 proxy="/api/v1/namespaces/observability/services"
-"${kube[@]}" get --raw "$proxy/http:prometheus:http/proxy/api/v1/query?query=up%7Bjob%3D%22qatu-backend%22%7D" |
-  jq -e '.status == "success" and any(.data.result[]; .value[1] == "1")' >/dev/null
+# A new target needs one DNS refresh and one scrape (15 s each), so wait for it.
+backend_up() {
+  "${kube[@]}" get --raw "$proxy/http:prometheus:http/proxy/api/v1/query?query=up%7Bjob%3D%22qatu-backend%22%7D" |
+    jq -e '.status == "success" and any(.data.result[]; .value[1] == "1")' >/dev/null
+}
+deadline=$((SECONDS + 120))
+until backend_up; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    echo 'Prometheus has no backend target that is up.' >&2
+    exit 1
+  fi
+  sleep 5
+done
 dashboard=$("${kube[@]}" get --raw "$proxy/http:grafana:http/proxy/api/dashboards/uid/qatu-overview")
 jq -e '.dashboard.uid == "qatu-overview" and
-  ([.dashboard.panels[].id] | contains([1, 2, 3, 4, 5]))' <<<"$dashboard" >/dev/null
+  ([.dashboard.panels[].id] | contains([1, 2, 3, 4, 5, 6, 7]))' <<<"$dashboard" >/dev/null
 "${kube[@]}" get --raw "$proxy/http:loki:http/proxy/ready" >/dev/null
 # Evaluate the provisioned queries even when the lab has no application traffic.
 # Grafana normally expands the rate window; one minute covers four scrape intervals.

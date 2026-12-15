@@ -88,7 +88,7 @@ check:shellcheck:
   stage: check
   image: koalaman/shellcheck-alpine:v0.10.0
   script:
-    - shellcheck "$TF_ROOT/scripts/verify.sh" infrastructure/k8s/deploy-local.sh "$TF_ROOT/observability/scripts/verify.sh" infrastructure/load-tests/run.sh infrastructure/local/qatu-local.sh infrastructure/local/apply.sh
+    - shellcheck "$TF_ROOT/scripts/verify.sh" infrastructure/k8s/deploy-local.sh "$TF_ROOT/observability/scripts/verify.sh" infrastructure/load-tests/run.sh infrastructure/load-tests/checkout.sh infrastructure/local/qatu-local.sh infrastructure/local/apply.sh infrastructure/local/observability.sh
 
 check:observability-terraform:
   stage: check

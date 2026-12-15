@@ -1,3 +1,12 @@
+locals {
+  # Environment of the metrics listener and the trace exporter; empty unless
+  # var.observability.enabled, so the default plan is unchanged.
+  backend_observability_env = var.observability.enabled ? {
+    OBSERVABILITY_METRICS_PORT  = tostring(var.observability.metrics_port)
+    OTEL_EXPORTER_OTLP_ENDPOINT = var.observability.otlp_endpoint
+  } : {}
+}
+
 resource "kubernetes_persistent_volume_claim_v1" "backend_uploads" {
   metadata {
     name      = "backend-uploads"
@@ -33,6 +42,36 @@ resource "kubernetes_service_v1" "backend" {
       port        = var.backend_port
       target_port = var.backend_port
       node_port   = var.backend_node_port
+    }
+  }
+}
+
+# Headless: DNS returns the address of every ready backend pod, so Prometheus
+# scrapes each pod the HPA adds instead of one load-balanced address.
+resource "kubernetes_service_v1" "backend_metrics" {
+  count = var.observability.enabled ? 1 : 0
+
+  metadata {
+    name      = "backend-metrics"
+    namespace = kubernetes_namespace_v1.qatu.metadata[0].name
+    labels    = merge(local.common_labels, { app = "backend-metrics" })
+  }
+
+  spec {
+    cluster_ip = "None"
+    selector   = { app = "backend" }
+
+    port {
+      name        = "metrics"
+      port        = var.observability.metrics_port
+      target_port = "metrics"
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.observability.metrics_port != var.backend_port
+      error_message = "observability.metrics_port must differ from backend_port."
     }
   }
 }
@@ -84,6 +123,13 @@ resource "kubernetes_deployment_v1" "backend" {
           port {
             container_port = var.backend_port
           }
+          dynamic "port" {
+            for_each = var.observability.enabled ? [var.observability.metrics_port] : []
+            content {
+              name           = "metrics"
+              container_port = port.value
+            }
+          }
 
           env {
             name  = "NODE_ENV"
@@ -121,6 +167,13 @@ resource "kubernetes_deployment_v1" "backend" {
           env {
             name  = "MQTT_BROKER_URL"
             value = "mqtt://${kubernetes_service_v1.mosquitto.metadata[0].name}:1883"
+          }
+          dynamic "env" {
+            for_each = local.backend_observability_env
+            content {
+              name  = env.key
+              value = env.value
+            }
           }
 
           readiness_probe {
