@@ -100,7 +100,7 @@ locals {
       otlp_port = 4317
       storage   = "/data"
       ready     = "/ready"
-      memory    = "512Mi"
+      memory    = "2Gi"
       config    = { "tempo.yaml" = file("${local.config_dir}/tempo.yaml") }
     }
     otel-collector = {
